@@ -8,14 +8,16 @@ Denies:
   3. writing files that look like secrets or keys, and content that contains secrets
   4. anything but listed read-and-test commands inside a review worktree (.worktrees/review-*)
   5. changes to the guard itself (.claude/settings*.json, .claude/hooks/) outside a step worktree:
-     editing, removing or moving it, and checkout, switch, reset, merge or rebase that would replace it
+     editing, removing or moving it, and checkout, switch, reset, merge, rebase, pull, cherry-pick,
+     revert, read-tree, apply, am or patch in the live checkout that would replace it
 Reminds the agent to run `just check` before every git commit.
 
 It is a safety net for well-meaning agents, backed by server-side branch protection
 (step 1.5), not a sandbox. It fails closed: any internal error denies the call,
 settings.json denies when this script cannot run at all, and its `onFailure: "block"`
-blocks the call when the hook times out (Claude Code lets a timed-out hook's call through
-otherwise). Bash commands over 64 KB are denied so the checks finish well inside the timeout.
+blocks the call when the hook times out. Without that setting Claude Code lets a timed-out
+hook's call through. Both were shown live on Claude Code 2.1.345 (see the evidence record).
+Bash commands over 64 KB are denied so the checks finish well inside the timeout.
 
 Not inspected: the contents of script files, heredoc bodies, and code fed to an
 interpreter on standard input. The known limits are listed in
@@ -110,12 +112,14 @@ CARGO_READ = {
 JUST_READ = {"check", "check-all", "test", "bench", "fuzz", "miri", "lint", "audit", "deny", "--list", "-l"}
 WRITERS = {"ed", "ex", "rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "truncate", "dd", "install", "ln",
            "chmod", "chown", "patch", "unzip", "tar", "rsync"}
-WRAPPERS = {"command", "builtin", "exec", "nohup", "time", "sudo", "!", "{", "}", "then", "do",
-            "else", "elif", "if", "while", "until"}
-WRAPPER_VALUE_OPTS = {  # wrappers that run a command, and their options that take a value
+KEYWORDS = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until"}
+WRAPPER_VALUE_OPTS = {  # commands that run another command, and their options that take a value
+    "command": set(), "builtin": set(), "nohup": set(), "exec": {"-a"}, "time": {"-o", "-f"},
+    "sudo": {"-u", "-g", "-h", "-C", "-D", "-p", "-r", "-t", "-U", "-T"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n"}, "stdbuf": {"-i", "-o", "-e"},
     "caffeinate": {"-t", "-w"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
 }
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
 FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
@@ -642,37 +646,53 @@ def extract_dest(cmd, args):
     return next((a.split("=", 1)[1] for a in args if a.startswith("--directory=")), ".")
 
 
-def check_words(words, targets, cwd, env, results, depth):
-    # Expand $VAR from assignments in the same command. Leave unknown ones as they are.
-    expand = lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(0)))  # noqa: E731
-    words = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, w) for w in words]
-    targets = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, t) for t in targets]
-    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+def take_assignments(words, env):
+    while words and ASSIGNMENT.match(words[0]):
         k, v = words[0].split("=", 1)
         env[k] = v
         words = words[1:]
+    return words
 
-    # Unwrap wrappers so the real command is checked.
+
+def env_split_string(words):
+    """For `env -S value`, `-Svalue` or `--split-string=value`: (value, words used). Otherwise None."""
+    a = words[0]
+    if a.startswith("--split-string="):
+        return a.split("=", 1)[1], 1
+    if a in ("-S", "--split-string"):
+        return (words[1] if len(words) > 1 else ""), 2
+    if a.startswith("-S"):
+        return a[2:], 1
+    return None
+
+
+def unwrap(words, cwd, env, results, depth):
+    """Strip shell keywords and commands that run another command, with their options,
+    so the command that really runs is the one checked."""
     while words:
         w = os.path.basename(words[0])
-        if w in WRAPPERS or w == "export":
-            words = words[1:]
-            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-                k, v = words[0].split("=", 1)
-                env[k] = v
-                words = words[1:]
+        if w in KEYWORDS or w == "export":
+            words = take_assignments(words[1:], env)
         elif w == "env":
             words = words[1:]
-            while words and (words[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
-                if "=" in words[0] and not words[0].startswith("-"):
-                    k, v = words[0].split("=", 1)
-                    env[k] = v
-                words = words[2:] if words[0] in ("-u", "-C", "-S") else words[1:]
+            while words and (words[0].startswith("-") or ASSIGNMENT.match(words[0])):
+                a = words[0]
+                split = env_split_string(words)
+                if split:
+                    value, used = split  # env -S runs its value as a command line: check it as one
+                    check_command(value, cwd, dict(env), results, depth + 1)
+                    words = words[used:]
+                    continue
+                if ASSIGNMENT.match(a):
+                    words = take_assignments(words, env)
+                    continue
+                words = words[2:] if a in ("-u", "-C", "--unset", "--chdir") else words[1:]
         elif w in WRAPPER_VALUE_OPTS:
             takes = WRAPPER_VALUE_OPTS[w]
-            words = words[1:]
+            words = take_assignments(words[1:], env)
             while words and (words[0].startswith("-") or re.match(r"^\d", words[0])):
                 words = words[2:] if words[0] in takes else words[1:]
+            words = take_assignments(words, env)
         elif w == "script":
             words = words[1:]
             while words and words[0].startswith("-"):
@@ -688,6 +708,16 @@ def check_words(words, targets, cwd, env, results, depth):
                 raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
         else:
             break
+    return words
+
+
+def check_words(words, targets, cwd, env, results, depth):
+    # Expand $VAR from assignments in the same command. Leave unknown ones as they are.
+    expand = lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(0)))  # noqa: E731
+    words = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, w) for w in words]
+    targets = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, t) for t in targets]
+    words = take_assignments(words, env)
+    words = unwrap(words, cwd, env, results, depth)
 
     reviewing = in_review(".", cwd) or "$" in cwd
     for t in targets:
@@ -706,6 +736,8 @@ def check_words(words, targets, cwd, env, results, depth):
     args = words[1:]
     if "$" in words[0]:
         raise Deny(f"the command `{words[0]}` is given by a variable or substitution and cannot be checked. Write it out.")
+    if cmd.startswith("-"):
+        raise Deny(f"`{words[0]}` is an option, not a command, so the command cannot be checked. Write the command out.")
 
     if cmd in ("cd", "pushd"):
         dest = args[0] if args else os.path.expanduser("~")
