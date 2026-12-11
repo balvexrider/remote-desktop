@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.3, 11 December 2026
+Version: 1.4, 11 December 2026
 
-Status: version 1.3 approved by the owner on 11 December 2026.
+Status: version 1.4 approved by the owner on 11 December 2026.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
