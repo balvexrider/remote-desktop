@@ -112,6 +112,10 @@ WRITERS = {"ed", "ex", "rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "trun
            "chmod", "chown", "patch", "unzip", "tar", "rsync"}
 WRAPPERS = {"command", "builtin", "exec", "nohup", "time", "sudo", "!", "{", "}", "then", "do",
             "else", "elif", "if", "while", "until"}
+WRAPPER_VALUE_OPTS = {  # wrappers that run a command, and their options that take a value
+    "timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n"}, "stdbuf": {"-i", "-o", "-e"},
+    "caffeinate": {"-t", "-w"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch"},
+}
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
 FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
@@ -278,6 +282,15 @@ def long_option(a, names):
     return a.startswith("--") and len(name) >= 2 and any(n.startswith(name) for n in names)
 
 
+def push_remote(cwd):
+    """The remote a push without one goes to: branch.<b>.pushRemote, then remote.pushDefault, then origin."""
+    if "$" in cwd:
+        return "origin"
+    branch = current_branch(cwd)
+    by_branch = git(cwd, "config", "--get", f"branch.{branch}.pushRemote") if branch else ""
+    return by_branch or git(cwd, "config", "--get", "remote.pushDefault") or "origin"
+
+
 def check_push(args, cwd, env_config, env):
     if any(k.startswith(("remote.", "push.", "branch.")) for k in env_config):
         raise Deny("`git -c remote.*`, `push.*` or `branch.*` with push is not allowed. Push a step branch by name.")
@@ -307,7 +320,7 @@ def check_push(args, cwd, env_config, env):
         i += 1
     # With --repo every positional word may be a refspec, so check them all.
     refspecs = positional if repo else positional[1:]
-    remote = repo or (positional[0] if positional else "origin")
+    remote = repo or (positional[0] if positional else push_remote(cwd))
     if "$" not in cwd and git(cwd, "config", "--get-all", f"remote.{remote}.push"):
         raise Deny(f"`remote.{remote}.push` is set in this repository, so git decides the target branch. "
                    "Remove it, then push a step branch by name.")
@@ -364,7 +377,8 @@ def check_gh(words):
                 method = w[2:].upper()
             elif w.startswith("--method="):
                 method = w.split("=", 1)[1].upper()
-            if w in GH_API_FIELD_FLAGS or w.startswith(tuple(f + "=" for f in GH_API_FIELD_FLAGS if f.startswith("--"))):
+            if w in GH_API_FIELD_FLAGS or w.startswith(("--field=", "--raw-field=", "--input=")) \
+                    or (len(w) > 2 and w[:2] in ("-f", "-F")):
                 fields = True
             if w in GH_API_VALUE_FLAGS:
                 i += 2  # skip the option's value so it is never taken for the endpoint
@@ -378,7 +392,8 @@ def check_gh(words):
             raise Deny(f"`gh api {method} {endpoint}` is not allowed. Agents never merge, approve, release or move branch refs (CLAUDE.md).")
         if method == "DELETE" and GH_API_DENY_DELETE.search(endpoint):
             raise Deny("deleting rulesets or branch protection is not allowed. Agents never weaken a gate (CLAUDE.md).")
-        if endpoint == "graphql" and (any("=@" in w for w in words) or "--input" in words or SUB in body):
+        from_file = any("=@" in w or w == "--input" or w.startswith("--input=") for w in words)
+        if endpoint == "graphql" and (from_file or SUB in body):
             raise Deny("GraphQL queries from a file or a substitution cannot be checked. Pass the query inline.")
         if endpoint == "graphql" and GH_GRAPHQL_DENY.search(body):
             raise Deny("this GraphQL mutation merges, approves or moves refs. Only the owner does that (CLAUDE.md).")
@@ -452,12 +467,40 @@ GIT_CONFIG_PUSH_KEY = re.compile(r"^(remote\..+\.(push|pushurl|mirror)|remote\.p
 GIT_CONFIG_INCLUDE_KEY = re.compile(r"^include(if)?\.")
 GIT_CONFIG_VALUE_OPTS = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
 GIT_REF_MOVERS = {"checkout", "switch", "reset", "merge", "rebase", "read-tree", "cherry-pick", "revert", "pull"}
+PULL_VALUE_OPTS = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-X", "--strategy-option", "-s",
+                   "--strategy", "-o", "--server-option", "--upload-pack", "-j", "--jobs", "--negotiation-tip"}
 GIT_PATCH_READ = {"--check", "--stat", "--numstat", "--summary", "--abort", "--skip", "--quit", "--show-current-patch"}
 GUARD_PATHSPECS = (":/.claude/hooks", ":/.claude/settings.json")
 GUARD_REL = (".claude", ".claude/hooks/guard.py", ".claude/settings.json")
 GIT_CONFIG_FILE = re.compile(r"/\.git/(config|worktrees/[^/]+/config[^/]*)$")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", "."}
-INLINE_PUSH = re.compile(r"\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\b(merge|review|release)\b|\|\s*\"\s*(ba|z|da|k)?sh\b")
+SHELL_PIPE = re.compile(r"\|\s*\"\s*(ba|z|da|k)?sh\b")
+
+
+def inline_pushes(code):
+    """True when inline code names git then push, or gh then merge, review or release, or pipes into a shell.
+    One pass over the words, so the time stays linear."""
+    words = re.findall(r"[A-Za-z]+", code)
+    def later(first, seconds):
+        i = next((k for k, w in enumerate(words) if w == first), None)
+        return i is not None and any(w in seconds for w in words[i + 1:])
+    return later("git", {"push"}) or later("gh", {"merge", "review", "release"}) or bool(SHELL_PIPE.search(code))
+
+
+def awk_program(args):
+    """The program text of an awk call (not its input files), or "" when it comes from -f."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-f" or a.startswith("-f"):
+            return ""
+        if a in ("-F", "-v"):
+            i += 2
+            continue
+        if not a.startswith("-"):
+            return a
+        i += 1
+    return ""
 
 
 def review_git_allows(sub, rest):
@@ -514,7 +557,14 @@ def guard_differs(gcwd, *revs):
 
 def pull_is_safe(gcwd, args):
     """Only `git pull [origin [main]]` while on main: it brings in what the owner merged."""
-    positional = [a for a in args if not a.startswith("-")]
+    positional, i = [], 0
+    while i < len(args):
+        if args[i] in PULL_VALUE_OPTS:
+            i += 2
+            continue
+        if not args[i].startswith("-"):
+            positional.append(args[i])
+        i += 1
     if positional == ["origin", "main"]:
         return True
     return positional in ([], ["origin"]) and current_branch(gcwd) in PROTECTED
@@ -530,12 +580,11 @@ def swaps_guard(gcwd, rest):
     if sub == "pull":
         return not pull_is_safe(gcwd, args)
     upstream = commit_of(gcwd, "refs/remotes/origin/main")
-    for a in args[:8]:  # ponytail: first 8 refs only, which bounds the git calls; real commands name one or two
-        ref = a.split("=", 1)[1] if a.startswith(("--onto=", "--source=")) else a
-        if ref == "-":
-            ref = "@{-1}"
-        elif ref.startswith("-"):
-            continue
+    refs = [a.split("=", 1)[1] if a.startswith(("--onto=", "--source=")) else a for a in args]
+    refs = ["@{-1}" if r == "-" else r for r in refs if r == "-" or not r.startswith("-")]
+    if len(refs) > 8:
+        return True  # more refs than the guard checks in time: deny rather than skip
+    for ref in refs:
         if sub in ("cherry-pick", "revert"):
             lo, dots, hi = ref.partition("..")
             hi = commit_of(gcwd, hi.lstrip(".") or "HEAD") if dots else commit_of(gcwd, ref)
@@ -598,14 +647,11 @@ def check_words(words, targets, cwd, env, results, depth):
                     k, v = words[0].split("=", 1)
                     env[k] = v
                 words = words[2:] if words[0] in ("-u", "-C", "-S") else words[1:]
-        elif w in ("timeout", "nice", "stdbuf", "caffeinate"):
+        elif w in WRAPPER_VALUE_OPTS:
+            takes = WRAPPER_VALUE_OPTS[w]
             words = words[1:]
             while words and (words[0].startswith("-") or re.match(r"^\d", words[0])):
-                words = words[1:]
-        elif w in ("xcrun", "arch"):
-            words = words[1:]
-            while words and words[0].startswith("-"):
-                words = words[1:]
+                words = words[2:] if words[0] in takes else words[1:]
         elif w == "script":
             words = words[1:]
             while words and words[0].startswith("-"):
@@ -804,10 +850,10 @@ def check_words(words, targets, cwd, env, results, depth):
         raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
     inline = cmd in ("python3", "python", "node", "ruby", "perl") and any(a in ("-c", "-e") for a in args)
     if inline or cmd == "awk":
-        code = " ".join(args)
+        code = awk_program(args) if cmd == "awk" else " ".join(args)
         if inline and re.search(r"\.env\b|\.pem\b|\.key\b|id_rsa|id_ed25519|\.claude/(settings|hooks)", code):
             raise Deny("inline scripts that touch secret files or the guard are not allowed.")
-        if INLINE_PUSH.search(code):
+        if inline_pushes(code):
             raise Deny("inline code that runs git push, gh merge, review or release, or a shell, cannot be checked. "
                        "Run the command directly.")
     return cwd

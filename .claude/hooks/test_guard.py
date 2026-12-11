@@ -75,6 +75,9 @@ def configured(name, branch, *settings):
 
 MAPPED = configured("mapped", "feat/x", ("remote.origin.url", "/tmp/none"), ("remote.origin.push", "refs/heads/feat/x:refs/heads/main"))
 MATCHING = configured("matching", "feat/x", ("push.default", "matching"))
+EVIL = (("remote.evil.url", "/tmp/none"), ("remote.evil.push", "refs/heads/feat/x:refs/heads/main"))
+PUSH_DEFAULT = configured("push-default", "feat/x", ("remote.pushDefault", "evil"), *EVIL)
+PUSH_REMOTE = configured("push-remote", "feat/x", ("branch.feat/x.pushRemote", "evil"), *EVIL)
 UPSTREAM_MAIN = configured("upstream-main", "feat/x", ("branch.feat/x.remote", "origin"), ("branch.feat/x.merge", "refs/heads/main"))
 
 
@@ -470,6 +473,30 @@ cases = [
     ("long dotted command is fast", fast(lambda: bash("echo " + "v0." * 20000))),
     ("command over 64 KB denied", D(bash("echo " + "x" * 70000))),
     ("url password still found", D(write("/r/a.toml", "x = 1\nurl = \"https://app:" + "S3cretPw@db/x\""))),
+    # 8. security-auditor confirmation findings on 3443f82
+    # N1: attached gh api field values
+    ("gh api attached -f release", D(bash("gh api repos/o/r/releases -ftag_name=v1.0.0"))),
+    ("gh api attached -f tag ref", D(bash("gh api repos/o/r/git/refs -fref=refs/tags/v1.0.0 -fsha=abc"))),
+    ("gh api attached -f merges", D(bash("gh api repos/o/r/merges -fbase=main -fhead=feat/x"))),
+    ("gh api attached -F approve", D(bash("gh api repos/o/r/pulls/3/reviews -Fevent=APPROVE"))),
+    ("gh graphql --input=", D(bash("gh api graphql --input=q.json"))),
+    # N2: options before the ref
+    ("eight options before checkout ref", D(bash("git checkout -q -q -q -q -q -q -q -q weak", cwd=ROOT))),
+    ("eight options before merge ref", D(bash("git merge --no-edit --no-ff --log --stat --verbose --quiet --progress --no-squash weak", cwd=ROOT))),
+    # N3: wrapper options with values
+    ("xcrun --sdk", D(bash("xcrun --sdk macosx git push origin main"))),
+    ("arch -arch", D(bash("arch -arch arm64 git push origin main"))),
+    ("timeout -s", D(bash("timeout -s KILL 30 git push origin main"))),
+    ("stdbuf -o", D(bash("stdbuf -o L git push origin main"))),
+    # N4: push remote chosen by config
+    ("bare push with remote.pushDefault mapping", D(bash("git push", cwd=PUSH_DEFAULT))),
+    ("bare push with branch pushRemote mapping", D(bash("git push", cwd=PUSH_REMOTE))),
+    # N5: inline push scan stays fast
+    ("awk program of many gh words is fast", fast(lambda: bash("awk '" + "gh " * 20000 + "'"))),
+    # over-blocks from 3443f82
+    ("awk on a file named after git push allowed", A(bash("awk '{print}' git-push-log.txt"))),
+    ("pull --depth origin main allowed", A(bash("git pull --depth 1 origin main", cwd=ROOT))),
+    ("pull -X theirs origin main allowed", A(bash("git pull -X theirs origin main", cwd=ROOT))),
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),
