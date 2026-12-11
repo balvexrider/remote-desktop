@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.4, 11 December 2026
+Version: 1.5, 11 December 2026
 
-Status: version 1.4 approved by the owner on 11 December 2026.
+Status: version 1.5 approved by the owner on 11 December 2026.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -344,10 +344,12 @@ Text read by people outside the team (user guides, store text, website, legal dr
 
 Hosting and protection:
 
-- Private GitHub repository. Protected branches and rulesets on private repositories need a paid plan (GitHub Pro or Team). Confirm the plan in step 1.5.
-- `main` is protected: pull request required, required status checks, linear history, signed commits, no force pushes, no deletions, administrators included.
-- `release/*` branches have the same protection as `main`. Tags matching `v*` can only be created by the owner and cannot be moved or deleted.
-- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
+- Public GitHub repository on GitHub's free plan, under the project's own account. A public repository makes rulesets available without a paid plan.
+- The rulesets are stored in `.github/rulesets/`, and the live rulesets match those files. Their bypass lists are empty, so nobody can bypass them, the owner included.
+- `main` is protected by a ruleset: pull request required, squash as the only merge method, linear history, signed commits, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
+- `release/*` branches are in the same ruleset as `main`. Tags matching `v*` are in a second ruleset that blocks creating, moving and deleting them. Only the owner creates release tags, using the release procedure under "Versions and releases".
+- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
+- The agents' `gh` login uses a fine-grained token for this repository only, without the Administration permission, so agents cannot change settings, rulesets or visibility. The owner keeps admin access in the browser.
 
 Branches and worktrees:
 
@@ -365,7 +367,7 @@ Commits:
 Pull requests and merging:
 
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
-- Merge method: squash merge, with the pull request title as the commit message.
+- Merge method: squash merge, with the pull request title and description as the commit message.
 - Only the owner merges. Agents never merge. `/ship` and `/steward` are instructed never to merge, and the owner still makes the merge.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
 
@@ -373,6 +375,7 @@ Versions and releases:
 
 - Semantic versioning for apps and the server. The protocol has its own version number, negotiated at session start.
 - Releases are tagged on `main` (`vX.Y.Z`). Hotfixes use a `release/X.Y` branch cut from the tag, then merge back.
+- Release procedure for tags: the owner turns the release tags ruleset off in the browser, creates the tag, and turns the ruleset back on straight away. Agents never do this.
 
 ### 2.11 Definitions of Ready and Done
 
@@ -627,7 +630,7 @@ Create the repository, project agents, hooks, protections, tooling, CI and templ
 ### Prerequisites
 
 - This guide approved by the owner.
-- GitHub account with a plan that supports protected branches on private repositories.
+- The project's own GitHub account on the free plan, with the repository public so that rulesets are available (section 2.10).
 - Access to a Windows machine or virtual machine with an interactive session (needed from Phase 2 for capture tests).
 
 ### Steps
