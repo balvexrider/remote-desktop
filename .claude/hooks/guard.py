@@ -12,14 +12,21 @@ Denies:
 Reminds the agent to run `just check` before every git commit.
 
 It is a safety net for well-meaning agents, backed by server-side branch protection
-(step 1.5), not a sandbox. It fails closed: any internal error denies the call, and
-settings.json denies when this script cannot run at all.
+(step 1.5), not a sandbox. It fails closed: any internal error denies the call,
+settings.json denies when this script cannot run at all, and its `onFailure: "block"`
+blocks the call when the hook times out (Claude Code lets a timed-out hook's call through
+otherwise). Bash commands over 64 KB are denied so the checks finish well inside the timeout.
+
+Not inspected: the contents of script files, heredoc bodies, and code fed to an
+interpreter on standard input. The known limits are listed in
+docs/evidence/2026-12-11-step-1.4-hook-demo.md.
 
 Files under tests/fixtures/, testdata/ or test-vectors/ are exempt from the secret checks so
 test-only keys can exist. Never put a real key there.
 
 Run the self-checks with: python3 .claude/hooks/test_guard.py
 """
+import fnmatch
 import itertools
 import json
 import os
@@ -52,7 +59,9 @@ SECRET_CONTENT = re.compile(
     r"|static-auth-secret\s*=\s*[^\s$<{]{6,}"
     r"|(?:store|key)Password\s*=\s*(?:\"[^\"$]+\"|'[^'$]+'|[^\s$<{\"'(\[.]+(?=\s|$))"
 )
-URL_PASSWORD = re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@\"']+:([^/\s@\"']+)@", re.I)
+URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}$", re.I)
+URL_CREDENTIALS = re.compile(r"[^/\s:@\"']{1,256}:([^/\s@\"']{1,256})@")
+MAX_COMMAND = 64 * 1024  # longer commands are denied, so the checks stay well inside the hook timeout
 PLACEHOLDER = re.compile(r"^(\$|<|\{|\*+$|x+$|(pass(word)?|pwd|secret|changeme|example|redacted)$)", re.I)
 FIXTURE_DIRS = ("/tests/fixtures/", "/testdata/", "/test-vectors/")
 
@@ -75,6 +84,13 @@ GH_READ = {
     ("run", "view"), ("run", "list"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
 }
 GH_API_DENY = re.compile(r"(/merges?\b|/git/|/contents/|/releases|/pulls/\d+/reviews)")
+GH_API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-f", "-F",
+                      "--field", "--raw-field", "--input", "--cache", "-p", "--preview", "--hostname"}
+GH_API_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+GH_GRAPHQL_DENY = re.compile(
+    r"mergePullRequest|addPullRequestReview|submitPullRequestReview|enablePullRequestAutoMerge|enqueuePullRequest"
+    r"|updateRefs?|deleteRef|createRef|createCommitOnBranch|mergeBranch"
+    r"|(delete|update)BranchProtectionRule|(delete|update)RepositoryRuleset")
 GH_API_DENY_DELETE = re.compile(r"(/rulesets|/branches/[^/]+/protection)")
 
 READ_CMDS = {
@@ -92,7 +108,7 @@ CARGO_READ = {
     "--version", "-V",
 }
 JUST_READ = {"check", "check-all", "test", "bench", "fuzz", "miri", "lint", "audit", "deny", "--list", "-l"}
-WRITERS = {"rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "truncate", "dd", "install", "ln",
+WRITERS = {"ed", "ex", "rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "truncate", "dd", "install", "ln",
            "chmod", "chown", "patch", "unzip", "tar", "rsync"}
 WRAPPERS = {"command", "builtin", "exec", "nohup", "time", "sudo", "!", "{", "}", "then", "do",
             "else", "elif", "if", "while", "until"}
@@ -146,12 +162,24 @@ def secret_name(path):
 def secret_content(text):
     if SECRET_CONTENT.search(text):
         return True
-    return any(not PLACEHOLDER.match(m.group(1)) for m in URL_PASSWORD.finditer(text))
+    # Find each :// first, then look at a bounded window on each side, so the time stays linear.
+    for m in re.finditer("://", text):
+        if not URL_SCHEME.search(text, max(0, m.start() - 32), m.start()):
+            continue
+        cred = URL_CREDENTIALS.match(text, m.end(), m.end() + 600)
+        if cred and not PLACEHOLDER.match(cred.group(1)):
+            return True
+    return False
 
 
 def git(cwd, *args):
-    r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, *args],
+                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
     return r.stdout.strip()
+
+
+def commit_of(cwd, ref):
+    return git(cwd, "rev-parse", "-q", "--verify", ref + "^{commit}")
 
 
 def current_branch(cwd):
@@ -240,6 +268,7 @@ def segments(tokens):
 
 # ---------- checks ----------
 
+PUSH_ENV_BANNED = {"GIT_DIR", "GIT_WORK_TREE", "HOME", "XDG_CONFIG_HOME"}
 PUSH_BANNED = ("force", "force-with-lease", "force-if-includes", "mirror", "all", "prune")
 
 
@@ -252,9 +281,10 @@ def long_option(a, names):
 def check_push(args, cwd, env_config, env):
     if any(k.startswith(("remote.", "push.", "branch.")) for k in env_config):
         raise Deny("`git -c remote.*`, `push.*` or `branch.*` with push is not allowed. Push a step branch by name.")
-    if any(k.startswith("GIT_CONFIG") for k in env):
-        raise Deny("`GIT_CONFIG_*` variables with push are not allowed. Push a step branch by name.")
-    positional, i, deleting = [], 0, False
+    if any(k.startswith("GIT_CONFIG") or k in PUSH_ENV_BANNED for k in env):
+        raise Deny("`GIT_CONFIG_*`, `GIT_DIR`, `GIT_WORK_TREE`, `HOME` or `XDG_CONFIG_HOME` with push is not allowed. "
+                   "Push a step branch by name.")
+    positional, i, deleting, repo = [], 0, False, None
     while i < len(args):
         a = args[i]
         if long_option(a, PUSH_BANNED):
@@ -265,13 +295,22 @@ def check_push(args, cwd, env_config, env):
             raise Deny("force push (`-f`) is not allowed (development guide 2.10).")
         elif a.startswith("-") and not a.startswith("--") and "d" in a[1:]:
             deleting = True
-        if a in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+        if a == "--repo" or a.startswith("--repo="):
+            repo = a.split("=", 1)[1] if "=" in a else (args[i + 1] if i + 1 < len(args) else "")
+            i += 1 if "=" in a else 2
+            continue
+        if a in ("-o", "--push-option", "--receive-pack", "--exec"):
             i += 2
             continue
         if not a.startswith("-"):
             positional.append(a)
         i += 1
-    refspecs = positional[1:]
+    # With --repo every positional word may be a refspec, so check them all.
+    refspecs = positional if repo else positional[1:]
+    remote = repo or (positional[0] if positional else "origin")
+    if "$" not in cwd and git(cwd, "config", "--get-all", f"remote.{remote}.push"):
+        raise Deny(f"`remote.{remote}.push` is set in this repository, so git decides the target branch. "
+                   "Remove it, then push a step branch by name.")
     for ref in refspecs:
         if any(c in ref for c in "$*{}") or ref == ":":
             raise Deny(f"push refspec `{ref}` is not allowed. Push one step branch by its literal name, or use `git push -u origin HEAD` on the step branch.")
@@ -289,6 +328,10 @@ def check_push(args, cwd, env_config, env):
         branch = current_branch(cwd)
         if branch is None or branch in PROTECTED:
             raise Deny(f"`git push` from branch `{branch or 'unknown'}` would push to a protected branch. Push a step branch by name (CLAUDE.md).")
+        upstream = re.sub(r"^refs/heads/", "", git(cwd, "config", "--get", f"branch.{branch}.merge"))
+        if upstream in PROTECTED or git(cwd, "config", "--get", "push.default") == "matching":
+            raise Deny(f"`git push` from `{branch}` could reach a protected branch through its upstream or push.default. "
+                       "Push a step branch by name.")
 
 
 def check_gh(words):
@@ -302,31 +345,42 @@ def check_gh(words):
         i += 1
     words = words[:1] + rest
     sub = tuple(words[1:3])
+    if any("$" in w for w in sub):
+        raise Deny("a `gh` subcommand given by a variable or substitution cannot be checked. Write it out.")
+    if sub in (("alias", "set"), ("alias", "import")):
+        raise Deny("setting gh aliases is not allowed. Run gh commands directly.")
     releasing = sub[:1] == ("release",) and len(sub) == 2 and sub[1] not in ("view", "list", "download")
     if sub in (("pr", "merge"), ("pr", "review")) or releasing:
         raise Deny(f"`gh {' '.join(sub)}` is not allowed. Only the owner merges, approves and releases (CLAUDE.md).")
     if len(words) > 1 and words[1] == "api":
         method, fields, endpoint, body = "GET", False, "", " ".join(words)
-        for i, w in enumerate(words[2:], 2):
-            if w in ("-X", "--method") and i + 1 < len(words):
-                method = words[i + 1].upper()
+        i = 2
+        while i < len(words):
+            w = words[i]
+            value = words[i + 1] if i + 1 < len(words) else ""
+            if w in ("-X", "--method"):
+                method = value.upper()
             elif w.startswith("-X") and len(w) > 2:
                 method = w[2:].upper()
             elif w.startswith("--method="):
                 method = w.split("=", 1)[1].upper()
-            elif w in ("-f", "-F", "--field", "--raw-field", "--input"):
+            if w in GH_API_FIELD_FLAGS or w.startswith(tuple(f + "=" for f in GH_API_FIELD_FLAGS if f.startswith("--"))):
                 fields = True
-            elif not w.startswith("-") and not endpoint and words[i - 1] not in ("-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template"):
+            if w in GH_API_VALUE_FLAGS:
+                i += 2  # skip the option's value so it is never taken for the endpoint
+                continue
+            if not w.startswith("-") and not endpoint:
                 endpoint = w
+            i += 1
         if fields and method == "GET" and "-X" not in words and "--method" not in words:
             method = "POST"
         if method != "GET" and GH_API_DENY.search(endpoint):
             raise Deny(f"`gh api {method} {endpoint}` is not allowed. Agents never merge, approve, release or move branch refs (CLAUDE.md).")
         if method == "DELETE" and GH_API_DENY_DELETE.search(endpoint):
             raise Deny("deleting rulesets or branch protection is not allowed. Agents never weaken a gate (CLAUDE.md).")
-        if endpoint == "graphql" and any("=@" in w for w in words) or (endpoint == "graphql" and "--input" in words):
-            raise Deny("GraphQL queries from a file cannot be checked. Pass the query inline.")
-        if endpoint == "graphql" and re.search(r"mergePullRequest|addPullRequestReview|enablePullRequestAutoMerge|updateRefs?|deleteRef|createCommitOnBranch|mergeBranch", body):
+        if endpoint == "graphql" and (any("=@" in w for w in words) or "--input" in words or SUB in body):
+            raise Deny("GraphQL queries from a file or a substitution cannot be checked. Pass the query inline.")
+        if endpoint == "graphql" and GH_GRAPHQL_DENY.search(body):
             raise Deny("this GraphQL mutation merges, approves or moves refs. Only the owner does that (CLAUDE.md).")
 
 
@@ -395,9 +449,15 @@ GIT_BRANCH_WRITE = {"-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--mov
                     "--set-upstream-to", "--unset-upstream", "--edit-description"}
 GIT_CONFIG_READ = {"--get", "--list", "-l", "--get-regexp", "--get-all"}
 GIT_CONFIG_PUSH_KEY = re.compile(r"^(remote\..+\.(push|pushurl|mirror)|remote\.pushdefault|push\..+|branch\..+\.(merge|remote|pushremote))$")
-GIT_REF_MOVERS = {"checkout", "switch", "reset", "merge", "rebase"}
+GIT_CONFIG_INCLUDE_KEY = re.compile(r"^include(if)?\.")
+GIT_CONFIG_VALUE_OPTS = {"-f", "--file", "--blob", "--type", "--default", "--comment"}
+GIT_REF_MOVERS = {"checkout", "switch", "reset", "merge", "rebase", "read-tree", "cherry-pick", "revert", "pull"}
+GIT_PATCH_READ = {"--check", "--stat", "--numstat", "--summary", "--abort", "--skip", "--quit", "--show-current-patch"}
 GUARD_PATHSPECS = (":/.claude/hooks", ":/.claude/settings.json")
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+GUARD_REL = (".claude", ".claude/hooks/guard.py", ".claude/settings.json")
+GIT_CONFIG_FILE = re.compile(r"/\.git/(config|worktrees/[^/]+/config[^/]*)$")
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", "."}
+INLINE_PUSH = re.compile(r"\bgit\b[\s\S]*\bpush\b|\bgh\b[\s\S]*\b(merge|review|release)\b|\|\s*\"\s*(ba|z|da|k)?sh\b")
 
 
 def review_git_allows(sub, rest):
@@ -416,7 +476,14 @@ def review_git_allows(sub, rest):
 
 def config_write_key(opts):
     """The key a `git config` call sets, or None when it only reads."""
-    positional = [a.lower() for a in opts if not a.startswith("-")]
+    positional, i = [], 0
+    while i < len(opts):
+        if opts[i] in GIT_CONFIG_VALUE_OPTS:
+            i += 2
+            continue
+        if not opts[i].startswith("-"):
+            positional.append(opts[i].lower())
+        i += 1
     if positional[:1] in (["get"], ["list"]) or any(a in GIT_CONFIG_READ for a in opts):
         return None
     if positional[:1] in (["set"], ["unset"]):
@@ -426,25 +493,66 @@ def config_write_key(opts):
     return positional[0] if len(positional) > 1 else None
 
 
-def swaps_guard(gcwd, rest):
-    """True when checkout, switch, reset, merge or rebase in a live checkout would change the guard.
-    The commit at origin/main is exempt: only the owner moves it."""
-    if "/.worktrees/" in gcwd or "$" in gcwd:
+def live_checkout(path):
+    """True when `path` is inside a checkout whose guard is the one that runs (not a worktree under .worktrees/)."""
+    if "/.worktrees/" in path + "/" or "$" in path:
         return False
+    while True:
+        if os.path.exists(os.path.join(path, ".git")):
+            return os.path.isdir(os.path.join(path, ".claude", "hooks"))
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+
+
+def guard_differs(gcwd, *revs):
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", gcwd, "diff", "--quiet", "--no-ext-diff", *revs,
+                        "--", *GUARD_PATHSPECS], capture_output=True, timeout=GIT_TIMEOUT)
+    return r.returncode != 0
+
+
+def pull_is_safe(gcwd, args):
+    """Only `git pull [origin [main]]` while on main: it brings in what the owner merged."""
+    positional = [a for a in args if not a.startswith("-")]
+    if positional == ["origin", "main"]:
+        return True
+    return positional in ([], ["origin"]) and current_branch(gcwd) in PROTECTED
+
+
+def swaps_guard(gcwd, rest):
+    """True when a git command in a live checkout would change the guard.
+    The commit at origin/main is exempt: only the owner moves it."""
+    if not live_checkout(gcwd):
+        return False
+    sub = rest[0]
     args = rest[1:rest.index("--")] if "--" in rest else rest[1:]
-    upstream = git(gcwd, "rev-parse", "-q", "--verify", "refs/remotes/origin/main^{commit}")
-    for a in args:
-        ref = a.split("=", 1)[1] if a.startswith("--onto=") else a
-        if ref.startswith("-"):
+    if sub == "pull":
+        return not pull_is_safe(gcwd, args)
+    upstream = commit_of(gcwd, "refs/remotes/origin/main")
+    for a in args[:8]:  # ponytail: first 8 refs only, which bounds the git calls; real commands name one or two
+        ref = a.split("=", 1)[1] if a.startswith(("--onto=", "--source=")) else a
+        if ref == "-":
+            ref = "@{-1}"
+        elif ref.startswith("-"):
             continue
-        sha = git(gcwd, "rev-parse", "-q", "--verify", ref + "^{commit}")
-        if not sha or sha == upstream:
+        if sub in ("cherry-pick", "revert"):
+            lo, dots, hi = ref.partition("..")
+            hi = commit_of(gcwd, hi.lstrip(".") or "HEAD") if dots else commit_of(gcwd, ref)
+            if hi and guard_differs(gcwd, (commit_of(gcwd, lo or "HEAD") if dots else hi + "^"), hi):
+                return True
             continue
-        r = subprocess.run(["git", "-C", gcwd, "diff", "--quiet", "--no-ext-diff", sha, "--", *GUARD_PATHSPECS],
-                           capture_output=True, timeout=GIT_TIMEOUT)
-        if r.returncode != 0:
+        sha = commit_of(gcwd, ref)
+        if sha and sha != upstream and guard_differs(gcwd, sha):
             return True
     return False
+
+
+def covers_guard(arg):
+    """True for a pathspec that reaches the guard from the top of the checkout: magic such as :/ or a glob."""
+    if arg.startswith(":"):
+        return True
+    return any(c in arg for c in "*?[") and any(fnmatch.fnmatch(g, arg) for g in GUARD_REL)
 
 
 def extract_dest(cmd, args):
@@ -494,12 +602,23 @@ def check_words(words, targets, cwd, env, results, depth):
             words = words[1:]
             while words and (words[0].startswith("-") or re.match(r"^\d", words[0])):
                 words = words[1:]
+        elif w in ("xcrun", "arch"):
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+        elif w == "script":
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in ("-t", "-T", "-F") else words[1:]
+            words = words[1:]  # the typescript file
         elif w == "xargs":
             words = words[1:]
             while words and words[0].startswith("-"):
                 words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s") else words[1:]
             if words and os.path.basename(words[0]) == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
+            if words and os.path.basename(words[0]) in SHELLS | {"eval"}:
+                raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
         else:
             break
 
@@ -509,6 +628,8 @@ def check_words(words, targets, cwd, env, results, depth):
             raise Deny(f"writing to `{t}` looks like a secret or key file. Agents never write secrets (CLAUDE.md).")
         if guard_file(t, cwd):
             raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
+        if GIT_CONFIG_FILE.search(resolve(t, cwd)):
+            raise Deny("writing git config files directly is not allowed. They can redirect pushes.")
         if (reviewing or in_review(t, cwd)) and (in_review(t, cwd) or not resolve(t, cwd).startswith(SAFE_REDIRECT)):
             raise Deny("no file writes in a review worktree. Reviewers report findings and never change files (CLAUDE.md).")
     if not words:
@@ -516,6 +637,8 @@ def check_words(words, targets, cwd, env, results, depth):
 
     cmd = os.path.basename(words[0])
     args = words[1:]
+    if "$" in words[0]:
+        raise Deny(f"the command `{words[0]}` is given by a variable or substitution and cannot be checked. Write it out.")
 
     if cmd in ("cd", "pushd"):
         dest = args[0] if args else os.path.expanduser("~")
@@ -528,7 +651,10 @@ def check_words(words, targets, cwd, env, results, depth):
             if script is not None:
                 check_command(script, cwd, dict(env), results, depth + 1)
             return cwd
-        has_script = any(not a.startswith(("-", "+")) for a in args)
+        script = next((a for a in args if not a.startswith(("-", "+"))), None)
+        if script is not None and (script in ("/dev/stdin", "-") or "$" in script):
+            raise Deny(f"`{cmd} {script}` reads commands that cannot be checked. Use a script file.")
+        has_script = script is not None
         stdin_flag = any(short_flag(a, "s") or short_flag(a, "i") for a in args)
         info_only = any(a in ("--version", "--help") for a in args)
         if (stdin_flag or not has_script) and not info_only:
@@ -540,6 +666,8 @@ def check_words(words, targets, cwd, env, results, depth):
                 if inner:
                     check_words(inner, [], cwd, dict(env), results, depth + 1)
     if cmd == "eval":
+        if any("$" in a for a in args):
+            raise Deny("`eval` of a variable or substitution cannot be checked. Run the command directly.")
         check_command(" ".join(args), cwd, dict(env), results, depth + 1)
         return cwd
     if cmd == "hyperfine":
@@ -606,6 +734,8 @@ def check_words(words, targets, cwd, env, results, depth):
                     raise Deny(f"git alias `{sub}` runs a shell command and cannot be checked. Run the commands directly.")
                 rest = alias.split() + rest[1:]
                 sub = rest[0]
+        if "$" in sub:
+            raise Deny("a git subcommand given by a variable or substitution cannot be checked. Write it out.")
         review_git = "$" in gcwd or in_review(".", gcwd) or (reviewing and gcwd == cwd)
         if review_git:
             ok = review_git_allows(sub, rest)
@@ -617,6 +747,8 @@ def check_words(words, targets, cwd, env, results, depth):
         key = config_write_key(rest[1:]) if sub == "config" else None
         if key and key.startswith("alias."):
             raise Deny("setting git aliases is not allowed. Run git commands directly.")
+        if key and GIT_CONFIG_INCLUDE_KEY.match(key):
+            raise Deny(f"setting `{key}` pulls in config that cannot be checked. Set the keys directly.")
         if key and GIT_CONFIG_PUSH_KEY.match(key):
             raise Deny(f"setting `{key}` changes where pushes go. Push a step branch by name (CLAUDE.md).")
         if sub in ("send-pack", "http-push"):
@@ -624,8 +756,12 @@ def check_words(words, targets, cwd, env, results, depth):
         if sub in GIT_REF_MOVERS and swaps_guard(gcwd, rest):
             raise Deny(f"`git {sub}` here would replace the live guard (.claude/hooks, .claude/settings.json). "
                        "Do this in a step worktree, or move to origin/main.")
-        if sub in ("checkout", "restore", "rm", "mv", "reset", "apply", "am", "stash") and \
-                any(guard_file(a, gcwd) for a in rest[1:] if ("/" in a or a.startswith(".")) and not a.startswith("-")):
+        if sub in ("apply", "am") and live_checkout(gcwd) and not any(a in GIT_PATCH_READ for a in rest[1:]):
+            raise Deny(f"`git {sub}` in the main checkout can change the live guard. Apply patches in a step worktree.")
+        paths = [a for a in rest[1:] if not a.startswith("-")]
+        if sub in ("checkout", "restore", "rm", "mv", "reset", "apply", "am", "stash") and (
+                any(guard_file(a, gcwd) for a in paths if "/" in a or a.startswith("."))
+                or (live_checkout(gcwd) and any(covers_guard(a) for a in paths))):
             raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
         if sub == "push":
             check_push(rest[1:], gitdir or gcwd, config, env)
@@ -664,10 +800,16 @@ def check_words(words, targets, cwd, env, results, depth):
             outs.append(args[-1])
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
-    if cmd in ("python3", "python", "node", "ruby", "perl") and any(a in ("-c", "-e") for a in args):
+    if cmd == "patch" and live_checkout(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
+        raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
+    inline = cmd in ("python3", "python", "node", "ruby", "perl") and any(a in ("-c", "-e") for a in args)
+    if inline or cmd == "awk":
         code = " ".join(args)
-        if re.search(r"\.env\b|\.pem\b|\.key\b|id_rsa|id_ed25519|\.claude/(settings|hooks)", code):
+        if inline and re.search(r"\.env\b|\.pem\b|\.key\b|id_rsa|id_ed25519|\.claude/(settings|hooks)", code):
             raise Deny("inline scripts that touch secret files or the guard are not allowed.")
+        if INLINE_PUSH.search(code):
+            raise Deny("inline code that runs git push, gh merge, review or release, or a shell, cannot be checked. "
+                       "Run the command directly.")
     return cwd
 
 
@@ -689,6 +831,8 @@ def check_write(tool_input, cwd):
         raise Deny("no file writes in a review worktree. Reviewers report findings and never change files (CLAUDE.md).")
     if path and guard_file(path, cwd):
         raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
+    if path and GIT_CONFIG_FILE.search(resolve(path, cwd)):
+        raise Deny("writing git config files directly is not allowed. They can redirect pushes.")
     if is_fixture(path):
         return
     if path and secret_name(path):
@@ -706,7 +850,10 @@ def decide(payload):
     results = []
     try:
         if tool == "Bash":
-            check_command(tool_input.get("command", ""), cwd, {}, results)
+            command = tool_input.get("command", "")
+            if len(command) > MAX_COMMAND:
+                raise Deny("commands over 64 KB cannot be checked in time. Put the content in a file and run a short command.")
+            check_command(command, cwd, {}, results)
         elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             check_write(tool_input, cwd)
     except Deny as d:

@@ -8,7 +8,8 @@
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\" || printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked by guard: the guard script could not run. Check python3 and .claude/hooks/guard.py.\"}}'",
-            "timeout": 15
+            "timeout": 15,
+            "onFailure": "block"
           }
         ]
       }
