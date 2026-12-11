@@ -344,12 +344,15 @@ Text read by people outside the team (user guides, store text, website, legal dr
 
 Hosting and protection:
 
-- Public GitHub repository on GitHub's free plan, under the project's own account. A public repository makes rulesets available without a paid plan.
-- The rulesets are stored in `.github/rulesets/`, and the live rulesets match those files. Their bypass lists are empty, so nobody can bypass them, the owner included.
-- `main` is protected by a ruleset: pull request required, squash as the only merge method, linear history, signed commits, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
-- `release/*` branches are in the same ruleset as `main`. Tags matching `v*` are in a second ruleset that blocks creating, moving and deleting them. Only the owner creates release tags, using the release procedure under "Versions and releases".
+- Public GitHub repository on GitHub's free plan, under the project's own account. A public repository makes rulesets available without a paid plan. ADR 0001 records the decision and the risks the owner accepted.
+- The rulesets are stored in `.github/rulesets/`, and the live rulesets match those files. Their bypass lists are empty, so nobody can bypass them, the owner included. The owner can still edit or turn off a ruleset as admin in the browser, and the procedures in this section rely on that.
+- `main` and `release/*` branches are in the branch ruleset: pull request required, squash as the only merge method, linear history, signed commits, no new `release/*` branches, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
+- All tags are in the tag ruleset, which blocks creating, moving and deleting them. Only the owner creates tags, using the release procedure under "Versions and releases".
 - While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
-- The agents' `gh` login uses a fine-grained token for this repository only, without the Administration permission, so agents cannot change settings, rulesets or visibility. The owner keeps admin access in the browser.
+- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read only and without the Administration permission. Through the API, agents therefore cannot merge pull requests, change releases, create tags, bypass push protection, or change settings, rulesets or visibility. Auto-merge stays off. The owner keeps admin access in the browser.
+- Known limit: agents can also use the browser through the browser extension, where the owner is signed in as admin, and the token does not limit what is done there. Agents use the browser only when the owner asks for it in chat, and never open repository settings pages.
+- While the project has no outside contributors, GitHub's interaction limits restrict issues, comments and pull requests to repository collaborators. A limit lasts at most six months, so the owner renews it every six months.
+- Removing a secret from history (stop rule 5, section 4.3) needs a force push, which the branch ruleset blocks. The owner turns the branch ruleset off in the browser for the force push and turns it straight back on.
 
 Branches and worktrees:
 
@@ -369,13 +372,16 @@ Pull requests and merging:
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
 - Merge method: squash merge, with the pull request title and description as the commit message.
 - Only the owner merges. Agents never merge. `/ship` and `/steward` are instructed never to merge, and the owner still makes the merge.
+- Before merging, the owner checks that the pull request head is the commit the judge scored. The owner merges in the browser, after checking there that the head commit is the judged one, and reads the final commit message, the pull request title and description, before confirming. The agents' token cannot merge, so `gh pr merge` from the project's terminal is refused. A command line merge needs the owner's own login, with `--match-head-commit <sha>` so that GitHub refuses it if the head has moved.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
 
 Versions and releases:
 
 - Semantic versioning for apps and the server. The protocol has its own version number, negotiated at session start.
 - Releases are tagged on `main` (`vX.Y.Z`). Hotfixes use a `release/X.Y` branch cut from the tag, then merge back.
-- Release procedure for tags: the owner turns the release tags ruleset off in the browser, creates the tag, and turns the ruleset back on straight away. Agents never do this.
+- Release procedure for tags: the owner turns the tag ruleset off in the browser, creates the tag, and turns the ruleset back on straight away. The owner then lists the remote tags with `git ls-remote --tags origin` and checks that only the new tag changed. The ruleset covers all tags, so every tag is created this way. Agents never do this.
+- Hotfix branch procedure: the owner turns the branch ruleset off in the browser, creates `release/X.Y` from the release tag, and turns the ruleset back on straight away. The owner then checks with `git ls-remote --heads origin` that only the new branch changed. Agents never do this.
+- Security fixes for released versions are prepared in the temporary private fork of a GitHub security advisory, not in public branches, so the fix does not show the vulnerability before the release.
 
 ### 2.11 Definitions of Ready and Done
 

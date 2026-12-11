@@ -1,12 +1,12 @@
 {
-  "name": "release tags",
+  "name": "all tags",
   "target": "tag",
   "enforcement": "active",
   "bypass_actors": [],
   "conditions": {
     "ref_name": {
       "include": [
-        "refs/tags/v*"
+        "~ALL"
       ],
       "exclude": []
     }
