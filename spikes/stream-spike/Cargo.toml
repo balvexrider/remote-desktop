@@ -1,0 +1,15 @@
+[package]
+name = "stream-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Phase 0 throwaway spike: screen capture -> H.264 -> WebRTC over an emulated slow link"
+
+[dependencies]
+openh264 = "0.9.10"
+openh264-sys2 = { version = "0.9.10", default-features = false }
+screencapturekit = "12.0.2"
+str0m = { version = "0.26.0", default-features = false, features = ["aws-lc-rs"] }
+
+[profile.release]
+debug = 1

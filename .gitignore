@@ -1,0 +1,29 @@
+# Build output
+target/
+build/
+dist/
+
+# Operating system and editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Secrets, keys and certificates (never committed, section 2.10 of the development guide)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+*.keystore
+*.jks
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# Local Claude Code and worktree state
+.claude/settings.local.json
+CLAUDE.local.md
+.worktrees/
