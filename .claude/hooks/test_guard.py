@@ -33,6 +33,29 @@ STEP = os.path.join(ROOT, ".worktrees", "feat-1.6")
 os.makedirs(REVIEW)
 os.makedirs(STEP)
 
+
+def commit_guard(text, branch=None):
+    """Commit .claude/hooks/guard.py with `text` in ROOT, on `branch` if given, then return to main."""
+    g = ["git", "-C", ROOT, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    if branch:
+        subprocess.run(g + ["checkout", "-q", "-b", branch], check=True)
+    os.makedirs(os.path.join(ROOT, ".claude", "hooks"), exist_ok=True)
+    with open(os.path.join(ROOT, ".claude", "hooks", "guard.py"), "w") as f:
+        f.write(text)
+    subprocess.run(g + ["add", ".claude"], check=True)
+    subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", branch or "main"], check=True)
+    sha = subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    if branch:
+        subprocess.run(g + ["checkout", "-q", "main"], check=True)
+    return sha
+
+
+commit_guard("strong = True\n")
+commit_guard("strong = False\n", "weak")
+commit_guard("strong = True\n", "same")
+UPSTREAM = commit_guard("strong = True  # newer, merged by the owner\n", "upstream")
+subprocess.run(["git", "-C", ROOT, "update-ref", "refs/remotes/origin/main", UPSTREAM], check=True)
+
 PEM = "-----BEGIN " + "RSA PRIVATE KEY-----"
 PGP = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"
 
@@ -274,6 +297,82 @@ cases = [
     ("rm guard.py", D(bash("rm .claude/hooks/guard.py", cwd=ROOT))),
     ("guard change in a step worktree allowed", A(write(f"{STEP}/.claude/hooks/guard.py", "x = 1"))),
     ("agent definitions still editable", A(write(f"{ROOT}/.claude/agents/qa-engineer.md", "x"))),
+    # 6. step 1.4 judge findings (docs/evidence/2026-12-11-step-1.4-hook-demo.md)
+    # M1: indirect pushes
+    ("bash -lc", D(bash("bash -lc 'git push origin main'"))),
+    ("sh -ec", D(bash("sh -ec 'git push origin main'"))),
+    ("pipe into bash", D(bash("echo 'git push origin main' | bash"))),
+    ("heredoc into bash", D(bash("bash <<'EOF'\ngit push origin main\nEOF"))),
+    ("sh -s", D(bash("sh -s < x.sh"))),
+    ("bash script file allowed", A(bash("bash scripts/build.sh"))),
+    ("bash --version allowed", A(bash("bash --version"))),
+    ("process substitution", D(bash("cat <(git push origin main)"))),
+    ("output process substitution", D(bash("echo x > >(git push origin main)"))),
+    ("brace expansion refspec", D(bash("git push origin {main,}"))),
+    ("--config-env push", D(bash("git --config-env=remote.origin.push=X push"))),
+    ("GIT_CONFIG env push", D(bash("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:main git push"))),
+    ("GIT_CONFIG_PARAMETERS push", D(bash("GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='HEAD:main'\" git push"))),
+    ("config remote push", D(bash("git config remote.origin.push HEAD:refs/heads/main"))),
+    ("config remote mirror", D(bash("git config remote.origin.mirror true"))),
+    ("config push default", D(bash("git config push.default matching"))),
+    ("config branch merge", D(bash("git config branch.feat/x.merge refs/heads/main"))),
+    ("config read remote push allowed", A(bash("git config --get remote.origin.push"))),
+    ("config user name allowed", A(bash("git config user.name x"))),
+    ("abbreviated --force-w", D(bash("git push --force-w origin feat/x"))),
+    ("abbreviated --forc", D(bash("git push --forc origin feat/x"))),
+    ("abbreviated --mirr", D(bash("git push --mirr origin"))),
+    ("abbreviated --al", D(bash("git push --al origin"))),
+    ("find -exec push", D(bash("find . -name x -exec git push origin main \\;"))),
+    ("--git-dir of a repo on main", D(bash(f"git --git-dir={ON_MAIN}/.git push"))),
+    ("send-pack", D(bash("git send-pack origin main"))),
+    ("http-push", D(bash("git http-push https://x/r.git main"))),
+    ("gh api merges", D(bash("gh api repos/o/r/merges -f base=main -f head=feat/x"))),
+    ("gh api contents on main", D(bash("gh api -X PUT repos/o/r/contents/a.txt -f branch=main -f message=x -f content=eA=="))),
+    ("gh api git commits", D(bash("gh api repos/o/r/git/commits -f message=x -f tree=abc"))),
+    ("gh graphql createCommitOnBranch", D(bash("gh api graphql -f query='mutation { createCommitOnBranch(input:{}) { commit { oid } } }'"))),
+    ("gh graphql mergeBranch", D(bash("gh api graphql -f query='mutation { mergeBranch(input:{}) { clientMutationId } }'"))),
+    ("gh api read contents allowed", A(bash("gh api repos/o/r/contents/a.txt"))),
+    # M2: the guard cannot be removed or swapped in a live checkout
+    ("rm -rf .claude", D(bash("rm -rf .claude", cwd=ROOT))),
+    ("rm -rf repo root", D(bash("rm -rf .", cwd=ROOT))),
+    ("mv .claude away", D(bash("mv .claude /tmp/x", cwd=ROOT))),
+    ("git rm -r .claude", D(bash("git rm -r .claude", cwd=ROOT))),
+    ("git restore .claude from old commit", D(bash("git restore --source=HEAD~1 .claude", cwd=ROOT))),
+    ("checkout branch with a weaker guard", D(bash("git checkout weak", cwd=ROOT))),
+    ("switch to branch with a weaker guard", D(bash("git switch weak", cwd=ROOT))),
+    ("reset --hard to a weaker guard", D(bash("git reset --hard weak", cwd=ROOT))),
+    ("merge a weaker guard", D(bash("git merge weak", cwd=ROOT))),
+    ("tar extract over the checkout", D(bash("tar xf /tmp/a.tar", cwd=ROOT))),
+    ("checkout branch with the same guard allowed", A(bash("git checkout same", cwd=ROOT))),
+    ("checkout -b allowed", A(bash("git checkout -b feat/new", cwd=ROOT))),
+    ("reset --hard HEAD allowed", A(bash("git reset --hard HEAD", cwd=ROOT))),
+    ("fast-forward to origin/main allowed", A(bash("git merge --ff-only origin/main", cwd=ROOT))),
+    ("reset to origin/main allowed", A(bash("git reset --hard origin/main", cwd=ROOT))),
+    ("checkout weaker guard in a step worktree allowed", A(bash(f"git -C {STEP} checkout weak", cwd=ROOT))),
+    ("tar extract elsewhere allowed", A(bash("tar xf /tmp/a.tar -C /tmp/out", cwd=ROOT))),
+    ("rm -rf build allowed", A(bash("rm -rf build", cwd=ROOT))),
+    # M3: Android signing config that reads from a properties file
+    ("gradle keyPassword from properties allowed", A(write("/r/android/app/build.gradle", "key" + "Password = keystoreProperties['keyPassword']"))),
+    ("kotlin keyPassword from properties allowed", A(write("/r/android/app/build.gradle.kts", "key" + "Password = keystoreProperties[\"keyPassword\"] as String"))),
+    ("gradle storePassword from env allowed", A(write("/r/build.gradle", "store" + "Password = System.getenv(\"STORE_PW\")"))),
+    ("gradle quoted literal password", D(write("/r/build.gradle", "store" + "Password = \"hunter2\""))),
+    # M4: more secret files and tokens
+    ("write .git-credentials", D(write("/r/.git-credentials"))),
+    ("write credentials.json", D(write("/r/credentials.json"))),
+    ("write secrets.yaml", D(write("/r/secrets.yaml"))),
+    ("write .npmrc", D(write("/r/.npmrc"))),
+    ("write gpg", D(write("/r/backup.gpg"))),
+    ("write crt", D(write("/r/server.crt"))),
+    ("write cer", D(write("/r/apple.cer"))),
+    ("anthropic key", D(write("/r/a.env.example", "KEY=sk-" + "ant-api03-" + "A" * 40))),
+    ("stripe live key", D(write("/r/a.json", "sk_" + "live_" + "A" * 24))),
+    # L1, L2: over-blocking
+    ("push branch ending in main allowed", A(bash("git push -u origin fix/main"))),
+    ("copy guard out allowed", A(bash("cp .claude/hooks/guard.py /tmp/guard-copy.py", cwd=ROOT))),
+    ("copy into guard", D(bash("cp /tmp/g.py .claude/hooks/guard.py", cwd=ROOT))),
+    # L3: process substitution in a review worktree
+    ("diff with process substitution in review allowed", A(bash("diff <(git show HEAD:a) b", cwd=REVIEW))),
+    ("process substitution in review still checked", D(bash("diff <(rm a) b", cwd=REVIEW))),
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),

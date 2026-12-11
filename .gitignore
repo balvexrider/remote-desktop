@@ -22,6 +22,20 @@ dist/
 id_rsa*
 id_ed25519*
 id_ecdsa*
+*.crt
+*.cer
+*.gpg
+.git-credentials
+credentials.json
+secret.yaml
+secret.yml
+secret.json
+secret.toml
+secrets.yaml
+secrets.yml
+secrets.json
+secrets.toml
+.npmrc
 
 # Local Claude Code and worktree state
 .claude/settings.local.json
