@@ -32,7 +32,8 @@ The owner approves the design (stage B, when the step needs one) and the plan (s
 - The agent that built a change never reviews it, and the lead session never reviews its own work.
 - Each review runs in a fresh subagent: the named agent, or a `general-purpose` subagent that loads the named review skill.
 - Reviewers get the diff, the design spec, the plan, the relevant ADRs and the CI results. They never get the builder's summary.
-- Reviewers work only in a disposable review worktree under `.worktrees/review-*`. They report findings and never edit, commit or push. After each review, check `git status` in the review and builder worktrees and confirm the remote branch head has not moved. Any change is a process violation: discard it and record it in the pull request.
+- Reviewers work only in a disposable review worktree under `.worktrees/review-*`. They report findings and never edit, commit or push. After each review, check `git status` in the review worktree, the builder worktree and the main checkout, and confirm that neither the remote branch head nor `main` has moved. The guard cannot tell which agent is calling, so a reviewer that leaves its review worktree is caught only by this check. Any change is a process violation: discard it and record it in the pull request.
+- Remove a review worktree from the main checkout with `git worktree remove --force`. The guard hook (`.claude/hooks/guard.py`) blocks every other way of changing files in it.
 - Which reviews are mandatory for which changes is set out in the stage H table of section 3.1. R1 (correctness) runs first, then the R2 reviews in parallel.
 - All findings go into one list with severities (section 4.1). After a fix, the reviewer who reported the finding confirms it.
 - When a reviewer produces content for the repository (threat model text, a baseline, a report), the lead session or a builder commits it.

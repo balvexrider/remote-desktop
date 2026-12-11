@@ -27,3 +27,7 @@ id_ecdsa*
 .claude/settings.local.json
 CLAUDE.local.md
 .worktrees/
+
+# Python bytecode (hook scripts)
+__pycache__/
+*.pyc
