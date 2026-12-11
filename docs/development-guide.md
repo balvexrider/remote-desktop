@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.3, 11 December 2026
+Version: 1.4, 11 December 2026
 
-Status: version 1.3 approved by the owner on 11 December 2026.
+Status: version 1.4 approved by the owner on 11 December 2026.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -359,7 +359,7 @@ Commits:
 
 - Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `perf:`, `security:`).
 - Each commit builds and passes `just check`. The body says why, not what.
-- Commits made with Claude end with the co-author line the session provides.
+- Commits carry no AI attribution and no `Co-authored-by` line for an AI (CLAUDE.md, "Identity and privacy").
 - No secrets, keys, certificates, `.env` files or local settings files are ever committed.
 
 Pull requests and merging:

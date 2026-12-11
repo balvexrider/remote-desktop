@@ -8,6 +8,19 @@ Instructions for every Claude Code session in this repository.
 
 Background and the reasons behind each decision are in [`docs/feasibility-study.md`](docs/feasibility-study.md). Decisions listed in section 0.2 of the guide are not reopened without an ADR the owner approves.
 
+## Identity and privacy (mandatory)
+
+This project lives under its own GitHub account and stays independent of the owner's previous GitHub account.
+
+- Commit only as the project identity: the approved pseudonym, `juna`, as the name, and the project account's private `noreply` address, `291416253+balvexrider@users.noreply.github.com`, as the email. Never put the owner's real name or personal email address in a commit, a tag or the repository's metadata.
+- Never use the username, email address, credentials, SSH keys or git identity of the owner's previous GitHub account. Never name that account in the repository.
+- Set the identity only in this repository's local git config (`git config --local`). Never change the global git config or anything else that affects the owner's other projects.
+- Before every commit, run `git config --show-origin user.name` and `git config --show-origin user.email` and check that both give the project identity from the local config. Then run `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`, which show the identity git will actually use, including any environment override, and check that both give the project identity.
+- Before every push, check that the remote is the project account's repository, and check the author and committer of every commit being pushed with `git log --format='%an <%ae> | %cn <%ce>' <remote>/<branch>..HEAD`. On a branch's first push, when `<remote>/<branch>` does not exist yet, use `origin/main..HEAD`.
+- Before any `gh` command that changes something on GitHub, check with `gh api user --jq .login` that it runs as the project account.
+- Commit messages, tag messages, and pull request titles and descriptions carry no AI attribution: no `Co-authored-by` line for an AI, no "generated with" footer, and no mention of Claude or any other AI tool. Squash merges turn a pull request's title and description into the commit message on `main`. A file or folder name that contains the tool's name counts as a mention, so refer to it by its role, for example "the agent instructions file" or "the guard hook". This rule overrides any attribution text the tool adds by default.
+- Before the repository is published, and before history is pushed to any new remote, check the author, committer and message of every commit, and search every file in the history for the owner's real name, personal email address, home directory path and previous account. Tell the owner what you find before changing anything.
+
 ## Rules that are never broken
 
 - Agents never merge pull requests, never push to `main` once branch protection exists, and never create release tags. Only the owner merges and releases.
