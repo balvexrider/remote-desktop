@@ -497,6 +497,17 @@ cases = [
     ("awk on a file named after git push allowed", A(bash("awk '{print}' git-push-log.txt"))),
     ("pull --depth origin main allowed", A(bash("git pull --depth 1 origin main", cwd=ROOT))),
     ("pull -X theirs origin main allowed", A(bash("git pull -X theirs origin main", cwd=ROOT))),
+    # 9. security-auditor second confirmation on 41c0dab
+    ("awk command from -v", D(bash("awk -v c='git push origin main' 'BEGIN{system(c)}'"))),
+    ("awk command from ARGV", D(bash("awk 'BEGIN{system(ARGV[1])}' 'git push origin main'"))),
+    ("awk --source", D(bash("awk --source='BEGIN{system(\"git push origin main\")}'"))),
+    ("python clustered -Bc", D(bash("python3 -Bc \"import os; os.system('git push origin main')\""))),
+    ("python attached -c", D(bash("python3 -c'import os;os.system(\"git push origin main\")'"))),
+    ("node --eval", D(bash("node --eval \"require('child_process').execSync('git push origin main')\""))),
+    ("perl -ne", D(bash("perl -ne 'system(\"git push origin main\")' x"))),
+    ("arch -e", D(bash("arch -e X=1 git push origin main"))),
+    ("arch -d", D(bash("arch -d X git push origin main"))),
+    ("python script with its own options allowed", A(bash("python3 -B tools/report.py --check"))),
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),

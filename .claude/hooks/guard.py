@@ -114,7 +114,7 @@ WRAPPERS = {"command", "builtin", "exec", "nohup", "time", "sudo", "!", "{", "}"
             "else", "elif", "if", "while", "until"}
 WRAPPER_VALUE_OPTS = {  # wrappers that run a command, and their options that take a value
     "timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n"}, "stdbuf": {"-i", "-o", "-e"},
-    "caffeinate": {"-t", "-w"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch"},
+    "caffeinate": {"-t", "-w"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
 }
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
 FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -487,6 +487,27 @@ def inline_pushes(code):
     return later("git", {"push"}) or later("gh", {"merge", "review", "release"}) or bool(SHELL_PIPE.search(code))
 
 
+INLINE_FLAGS = {"python3": "c", "python": "c", "node": "e", "ruby": "e", "perl": "eE"}
+
+
+def inline_code(cmd, args):
+    """True when an interpreter gets its code on the command line: -c, -Bc, -c'...', --eval and the like."""
+    letters = INLINE_FLAGS.get(cmd, "")
+    if cmd == "node" and any(a in ("--eval", "--print", "-p") or a.startswith(("--eval=", "--print=")) for a in args):
+        return True
+    return bool(letters) and any(a.startswith("-") and not a.startswith("--") and any(c in a[1:] for c in letters)
+                                 for a in args)
+
+
+def awk_code(args):
+    """The text to scan for an awk call: only the program, unless it runs commands from its
+    arguments (system, pipes, getline) or takes program text from --source, --exec or -e."""
+    program = awk_program(args)
+    if re.search(r"system|\||getline", program) or any(a.startswith(("--source", "--exec", "-e")) for a in args):
+        return " ".join(args)
+    return program
+
+
 def awk_program(args):
     """The program text of an awk call (not its input files), or "" when it comes from -f."""
     i = 0
@@ -848,9 +869,9 @@ def check_words(words, targets, cwd, env, results, depth):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
     if cmd == "patch" and live_checkout(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
         raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
-    inline = cmd in ("python3", "python", "node", "ruby", "perl") and any(a in ("-c", "-e") for a in args)
+    inline = inline_code(cmd, args)
     if inline or cmd == "awk":
-        code = awk_program(args) if cmd == "awk" else " ".join(args)
+        code = awk_code(args) if cmd == "awk" else " ".join(args)
         if inline and re.search(r"\.env\b|\.pem\b|\.key\b|id_rsa|id_ed25519|\.claude/(settings|hooks)", code):
             raise Deny("inline scripts that touch secret files or the guard are not allowed.")
         if inline_pushes(code):
