@@ -359,7 +359,7 @@ Commits:
 
 - Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `perf:`, `security:`).
 - Each commit builds and passes `just check`. The body says why, not what.
-- Commits made with Claude end with the co-author line the session provides.
+- Commits carry no AI attribution and no `Co-authored-by` line for an AI (CLAUDE.md, "Identity and privacy").
 - No secrets, keys, certificates, `.env` files or local settings files are ever committed.
 
 Pull requests and merging:
