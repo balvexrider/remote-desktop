@@ -1,0 +1,79 @@
+# CLAUDE.md
+
+Instructions for every Claude Code session in this repository.
+
+## Read first
+
+[`docs/development-guide.md`](docs/development-guide.md) is the process for all work here. Before doing anything, find the step you are working on in it, check its prerequisites, and confirm the previous gate record exists in `docs/gates/`. If a request does not map to a step in the guide, say so and ask the owner before starting.
+
+Background and the reasons behind each decision are in [`docs/feasibility-study.md`](docs/feasibility-study.md). Decisions listed in section 0.2 of the guide are not reopened without an ADR the owner approves.
+
+## Rules that are never broken
+
+- Agents never merge pull requests, never push to `main` once branch protection exists, and never create release tags. Only the owner merges and releases.
+- `/ship`, `/steward` and `/code-review ultra` are run only by the owner.
+- Agents never weaken a gate, a check, a hook, a branch rule or a budget, and never skip a stage of the workflow. Changing the guide needs a pull request reviewed by `development-judge` and approved by the owner, plus an ADR if it weakens a gate.
+- No dependency under GPL, AGPL, LGPL, SSPL or any other licence that would force the product's source open. No code copied from RustDesk or any other copyleft project, not even a few lines. The allowed licences are in section 2.5 of the guide.
+- No secrets, keys, certificates, `.env` files or local settings files are ever committed.
+- Nothing is called done without evidence: commands run, their output, CI links, review reports and the judge verdict, attached to the pull request.
+
+## How every step runs
+
+Steps that change code or configuration follow section 3.1 of the guide, in this order:
+
+A Prepare, B Design, C Plan, D Isolate (branch, worktree and draft pull request), E Build (test first), F Document, G Verify (`just check` and CI green), H Review, I Fix, J Judge, K Merge (by the owner).
+
+Steps that produce documents or carry out activities follow section 3.2.
+
+The owner approves the design (stage B, when the step needs one) and the plan (stage C) before any code is written.
+
+## Review independence
+
+- The agent that built a change never reviews it, and the lead session never reviews its own work.
+- Each review runs in a fresh subagent: the named agent, or a `general-purpose` subagent that loads the named review skill.
+- Reviewers get the diff, the design spec, the plan, the relevant ADRs and the CI results. They never get the builder's summary.
+- Reviewers work only in a disposable review worktree under `.worktrees/review-*`. They report findings and never edit, commit or push. After each review, check `git status` in the review and builder worktrees and confirm the remote branch head has not moved. Any change is a process violation: discard it and record it in the pull request.
+- Which reviews are mandatory for which changes is set out in the stage H table of section 3.1. R1 (correctness) runs first, then the R2 reviews in parallel.
+- All findings go into one list with severities (section 4.1). After a fix, the reviewer who reported the finding confirms it.
+- When a reviewer produces content for the repository (threat model text, a baseline, a report), the lead session or a builder commits it.
+- After the reviews and fixes, `development-judge` scores the step with appendix D. Merge needs PASS, or CONDITIONAL PASS with every condition met and confirmed. No content changes after the judge: a new commit sends the step back to stage G.
+
+## Stop rules
+
+Stop work on the step at once, and tell the owner, if any of these happens (section 4.3):
+
+1. A test or CI check fails from stage G onward, or on `main` at any time. Failing tests written first in stage E are expected.
+2. A Critical or High finding is open.
+3. The judge returns FAIL or NOT VERIFIED.
+4. A banned licence, copied copyleft code, or an unapproved dependency is found.
+5. A secret, key or credential is found in the repository or its history. Rotate it first, then remove it from history.
+6. A budgeted performance metric is more than 10% worse than baseline without an approved ADR.
+7. A change breaks compatibility with the previous protocol version or app release without a version bump and migration plan.
+8. The same fix fails three times.
+9. The work goes beyond the approved plan.
+10. Any agent is unsure whether a security property holds.
+11. More than three tests are quarantined.
+
+After a stop: record what failed and the evidence in the pull request, find the root cause with `superpowers:systematic-debugging`, propose the fix or the stage to return to, and continue only when the owner agrees. Then re-run every stage from the return point.
+
+All work on the project stops when:
+
+- `main` is red for more than one working day
+- a Critical security issue affects a released version (follow the incident runbook from Phase 9)
+- a phase gate fails twice (the owner reviews the phase plan with `mentor` and `voltagent-biz:product-manager` before continuing).
+
+## Git
+
+- One branch per step from `main`: `feat/<step>-<slug>`, `fix/<slug>`, `chore/<slug>`, `docs/<slug>` or `spike/<slug>`, in its own worktree under `.worktrees/`.
+- Conventional Commits. Each commit passes `just check`. The body says why.
+- Squash merge, by the owner only.
+
+Steps 1.1 to 1.4 of Phase 1 are committed directly to `main`, each reviewed by `development-judge` (and, for step 1.4, `security-auditor`) before it is pushed, because branch protection does not exist yet. From step 1.5 onward every change goes through a pull request. Steps 1.5 to 1.7 are bootstrap steps that use only the checks existing at that point, so `just check` applies to commits once step 1.6 has created it. From step 1.8 the full process applies.
+
+## Commands
+
+No build or check commands exist yet. `just check` arrives in step 1.6 and is then the single command for every local check (section 2.6 of the guide).
+
+## Writing
+
+Text that people outside this chat will read (documents, README files, user-facing strings, release notes, pull request descriptions) goes through the `humanizer` skill. Use British English, and no em dashes, en dashes, semicolons or double spaces in prose. Use only facts from the owner or a cited source.
