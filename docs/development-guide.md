@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.2, 11 December 2026
+Version: 1.3, 11 December 2026
 
-Status: approved by the owner on 11 December 2026.
+Status: version 1.3 approved by the owner on 11 December 2026.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -1360,7 +1360,7 @@ When contractors join:
 ---
 name: <agent-name>
 description: <one paragraph: what it does, when to use it, what it never does>
-tools: <Builders: Read, Write, Edit, Grep, Glob, Bash. Reviewers: Read, Grep, Glob, Bash>
+tools: <Builders: Read, Write, Edit, Grep, Glob, Bash, Skill. Reviewers: Read, Grep, Glob, Bash>
 ---
 
 You are <role> for the remote desktop project.
@@ -1374,10 +1374,17 @@ Responsibilities:
 Rules:
 - Follow the language standards and the simplicity ladder in the guide.
 - Builders: test first. Never merge. Never weaken a check, test, lint rule or gate.
-- Reviewers: never edit files, including through Bash. Work only in the disposable review
-  worktree. Report findings with severity (Critical, High, Medium, Low, Info), file and line,
+  Load only the skills listed in the definition. Never run /ship, /steward, /code-review
+  or update-config.
+- Reviewers: never edit files, including through Bash. Never merge, approve, comment on
+  or change a pull request, issue, branch or remote, and never run formatters or --fix
+  modes. Build with locked dependencies. Work only in the disposable review worktree.
+  Report findings with severity (Critical, High, Medium, Low, Info), file and line,
   the failure scenario, and the evidence.
 - Stop and report if a security property is uncertain.
+
+Skills you may load (builders only): <allowlist, always including
+superpowers:test-driven-development and superpowers:systematic-debugging>
 
 Output: <what the agent returns>
 ```
