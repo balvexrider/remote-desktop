@@ -2,6 +2,7 @@
 
 Status: Accepted
 Date: 11 December 2026
+Approved by the owner on 11 December 2026, after `security-auditor` raised the risks below (finding M4 of the first step 1.5 review).
 Step: 1.5 repository protection ([plan](../plans/2026-12-11-step-1.5-repository-protection.md))
 
 ## Context
