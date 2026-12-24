@@ -81,6 +81,7 @@ def commit_files(branch, *paths, move=None, base="main", text=None):
     return sha
 
 
+EMPTY = commit_files("main")
 M_OLD = commit_files("main", ".claude/hooks/guard.py", ".claude/settings.json", "docs/a.md", text="old")
 M_MAIN = commit_files("main", ".claude/hooks/guard.py", text="new")
 subprocess.run(["git", "-C", MERGE, "update-ref", "refs/remotes/origin/main", M_OLD], check=True)  # not fetched for a while
@@ -93,6 +94,7 @@ LOCKED = {name: commit_files("l-" + str(i), "docs/x.md", name) for i, name in en
     ".claude/rules/x.md", ".claude/skills/x/SKILL.md", ".claude/commands/x.md", "core/.claude/settings.json",
     ".github/rulesets/main.json", ".github/RULESETS/main.json", ".github/CODEOWNERS", "docs/CODEOWNERS",
     "CLAUDE.md", "core/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"))}
+M_FOLDER = commit_files("m-folder", ".claude", base=EMPTY)
 M_RENAME = commit_files("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
 M_ROLLBACK = commit_files("m-rollback", ".claude/hooks/guard.py", "docs/b.md", text="old")
 os.makedirs(os.path.join(MERGE, ".worktrees", "review-x"))
@@ -138,7 +140,7 @@ def bash(cmd, cwd=ON_FEAT, **extra):
 def merge(sha, before="", after="", cwd=MERGE, email=guard.MERGE_EMAIL, main=M_MAIN, pr=None, environ=None, **extra):
     """The one merge command the lead may run, with optional text around it and changes to what GitHub answers."""
     answer = {"state": "OPEN", "isDraft": False, "isCrossRepository": False,
-              "baseRefName": "main", "headRefOid": sha, "body": f"## Judge verdict\nPASS, at {sha[:7]}. Report below.\n", **(pr or {})}
+              "baseRefName": "main", "headRefOid": sha, "body": f"## Judge verdict\nPASS at {sha[:7]}. Report below.\n", **(pr or {})}
     guard.ask_github = lambda number: (main, answer)
     os.environ.update(environ or {})
     try:
@@ -177,6 +179,25 @@ def relative(call):
         return call()
     finally:
         subprocess.run(["git", "-C", MERGE, "config", "--unset", "diff.relative"], check=True)
+
+
+REAL_ASK = guard.ask_github
+
+
+def asked(output):
+    """What the real ask_github gives when gh prints `output`: a value, or the reason it was refused."""
+    folder = tempfile.mkdtemp()
+    with open(os.path.join(folder, "gh"), "w") as f:
+        f.write(f"#!/bin/sh\ncat <<'END'\n{output}\nEND\n")
+    os.chmod(os.path.join(folder, "gh"), 0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = folder + os.pathsep + path
+    try:
+        return REAL_ASK("7")
+    except guard.Deny as e:
+        return str(e)
+    finally:
+        os.environ["PATH"] = path
 
 
 EXACT = f"gh pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}"
@@ -655,13 +676,20 @@ cases = [
     ("merge from a fork", says(merge(M_DOCS, pr={"isCrossRepository": True}), "fork")),
     ("merge into a release branch", says(merge(M_DOCS, pr={"baseRefName": "release/1.0"}), "`main`")),
     ("merge another head", says(merge(M_DOCS, pr={"headRefOid": M_AGENT}), "head")),
-    *[(f"merge with verdict {b!r}", says(merge(M_DOCS, pr={"body": b}), "judge")) for b in (
-        "", "## Judge verdict\nPending.\n", f"## Judge verdict\nCONDITIONAL PASS, at {M_DOCS[:7]}.\n",
-        f"## Judge verdict\nPASS, at {M_AGENT[:7]}.\n", f"PASS, at {M_DOCS[:7]}\n", f"## Judge verdict\nFAIL\nPASS at {M_DOCS[:7]}\n")],
+    *[(f"merge with verdict {b!r}", says(merge(M_DOCS, pr={"body": b}), "## Judge verdict")) for b in (
+        "", "## Judge verdict\nPending.\n", f"## Judge verdict\nCONDITIONAL PASS at {M_DOCS[:7]}.\n",
+        f"## Judge verdict\nPASS / CONDITIONAL PASS / FAIL, at {M_DOCS[:7]}\n", f"## Judge verdict\nPASS WITH CONDITIONS at {M_DOCS[:7]}\n",
+        f"## Judge verdict\nPASS is not given yet for {M_DOCS[:7]}\n", f"## Judge verdict\nPASS at {M_DOCS[:6]}\n",
+        f"## Judge verdict\nPASS at {M_AGENT[:7]}.\n", f"PASS at {M_DOCS[:7]}\n", f"## Judge verdict\nFAIL\nPASS at {M_DOCS[:7]}\n")],
     ("merge with a verdict and Windows line ends allowed", A(merge(M_DOCS, pr={"body": f"x\r\n## Judge verdict\r\nPASS at {M_DOCS[:7]}\r\n"}))),
     ("merge an unknown commit", says(merge("0" * 40), "cannot be read")),
     ("merge with nothing to merge", says(merge(M_EMPTY), "cannot be read")),
     *[(f"merge a change to {name}", says(merge(sha), "The owner merges")) for name, sha in LOCKED.items()],
+    ("merge that turns .claude into a file", says(merge(M_FOLDER), "The owner merges")),
+    ("GitHub's answer is read", asked('{"data":{"repository":{"ref":{"target":{"oid":"abc"}},"pullRequest":{"state":"OPEN"}}}}')
+     == ("abc", {"state": "OPEN"})),
+    *[(f"GitHub gives {o[:50]!r}", "could not be read" in asked(o)) for o in (
+        "", "not json", '{"data":null}', '{"data":{"repository":{"ref":{"target":{"oid":"abc"}},"pullRequest":null}}}')],
     ("merge that renames the guard away", says(merge(M_RENAME), "The owner merges")),
     ("merge a guard rollback", says(merge(M_ROLLBACK), "The owner merges")),
     ("merge a rollback past a branch named origin/main", says(moved_ref("refs/heads/origin/main", lambda: merge(M_ROLLBACK)), "The owner merges")),
@@ -671,7 +699,9 @@ cases = [
     *[(f"gh denied: {c[:70]}", D(bash(c))) for c in (
         "gh pr review 7 --approve", "gh release create v1", "gh release upload v1 a", "gh auth token", "gh auth login",
         "gh repo sync", "gh repo edit --visibility private", "gh repo set-default o/r", "gh pr checkout 7", "gh pr update-branch 7",
-        "gh secret set X", "gh m", "gh m 7", "gh variable set X", "gh extension install o/r", "gh -Ro/r release create v1",
+        "gh secret set X", "gh workflow run deploy.yml", "GH release create v1", "GH pr merge 7 --admin", "Gh pr review 7 --approve",
+        "gh auth status --show-token", "gh auth status -t", "gh auth status -at", "gh auth status --show-token=true",
+        "gh api graphql -f query=\"{$Q}\"", "gh api -X POST repos/o/$X/issues -f title=x", "gh m", "gh m 7", "gh variable set X", "gh extension install o/r", "gh -Ro/r release create v1",
         "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
         "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
         "gh api graphql -f query='mutation{addStar(input:{}){clientMutationId}}'", "gh api graphql -f query=$Q",
@@ -681,21 +711,44 @@ cases = [
         "gh api -X POST repos/o/r/dispatches -f event_type=x", "gh api -X POST repos/o/r/branches/x/rename -f new_name=y",
         "gh api -X PUT repos/o/r/issues/../pulls/7/merge", "gh api -X PUT repos/o/r/pulls/7/update-branch")],
     *[(f"gh allowed: {c[:70]}", A(bash(c))) for c in (
-        "gh --version", "gh auth status", "gh pr edit 7 --body-file b.md", "gh pr comment 7 --body-file b.md", "gh pr -R o/r view 7",
+        "gh --version", "gh auth status", "gh auth status --active", "gh auth status 2>&1", "gh pr --help", "gh issue -h",
+        "gh pr create --title 'feat: merge the emulator' --body-file b.md", "gh pr create --head feat/merge-x --body-file b.md",
+        "gh pr comment 7 --body-file /tmp/pr-5-merge-summary.md", "gh pr list --search 'merge conflict'",
+        "gh api -X DELETE repos/o/r/issues/7/labels/bug", "gh api repos/o/r/pulls/7/comments/9/replies -f body=x",
+        "gh api 'https://api.github.com/repos/o/r/issues/7/comments?per_page=1' -f body=x", "gh pr edit 7 --body-file b.md", "gh pr comment 7 --body-file b.md", "gh pr -R o/r view 7",
         "gh issue create --title x --body y", "gh run watch 5", "gh run view 5 --log", "gh label create x", "gh release view v1",
         "gh api user --jq .login", "gh api -X PATCH repos/o/r/pulls/7 -f title=x", "gh api repos/o/r/issues/7/comments -f body=x",
         "gh api /repos/o/r/milestones -f title=x", "gh api 'repos/o/r/rulesets/5' --jq '{name, rules}'", "gh api -i repos/o/r",
         "gh api graphql -f query='query($n:Int!){viewer{login}}' -F n=1", "gh pr view 7 --json mergeStateStatus,mergeable")],
+    ("long run of pipes is fast", fast(lambda: bash("ls " + "|" * 5000 + "> x"))),
+    ("long run of substitutions is fast", fast(lambda: bash("echo " + "$(ls) " * 5000))),
+    ("long run of pr options is fast", fast(lambda: bash("echo gh " + "pr -a " * 9000))),
     # 13. parsing: comments, quoted punctuation and unreadable commands
     *[(f"parsed: {c[:60]!r}", D(bash(c))) for c in (
         "# it's judged\ngit push origin main", "# don't\ngit push origin main\n# won't", "echo '>' ; git push origin main",
         "echo \"<\" && git push origin main", "ls;>/tmp/x git push origin main", "ls &&>/tmp/x git push origin main",
         "noglob git push origin main", "nocorrect git push origin main", "gtimeout 60 git push origin main",
         "function p { git push origin main; }; p", "E=; $E git push origin main", "C='git push origin main'; $C",
-        "ls # it's\ngh release create v1", "echo 'unterminated")],
+        "ls # it's\ngh release create v1", "echo 'unterminated", "echo \"open", "echo $(ls", "echo `ls", "echo ${x",
+        "GIT push origin main", "TIME git push origin main",
+        "git pu\\\nsh origin main", "((1<<N))\ngit push origin main", "echo \"$(case x in x) git push origin main ;; esac)\"",
+        "echo \"${x:-\"}\"}\"; git push origin main # \"", "echo \"${x:-it's}\"; git push origin main # '}\"",
+        "echo ${x:-$(git push origin main)}", "A=; B=; git $A$B push origin main", "python3 - <<E\nos.system('GH pr merge 7')\nE", "# heredocs start with <<EOF\ngit push origin main",
+        "# heredocs start with <<EOF\ngh release create v1", "echo 'see <<EOF'\ngh pr review 7 --approve", "echo \"see <<EOF\"\ngit push origin main",
+        "echo $((1<<N))\ngh release create v1", "# costs $(5\ngit push origin main", "# a ` b\ngit push origin main",
+        "echo $'don\\'t'; git push origin main # it's", "echo foo\\\n#x; git push origin main", "echo \\ #; git push origin main", "echo \\;#; git push origin main", "echo \\&# && git push origin main", "echo '`'; git push origin main; echo '`'",
+        "E=; git $E push origin main", "X='push origin main'; git $X", "$'git' push origin main", "$'\\x67it' push origin main",
+        "cat <<EOF\n EOF\n'\nEOF\ngit push origin main\n: '", "cat <<-EOF\n'\n\tEOF\ngit push origin main\n: '",
+        "cat <<'A B'\n'\nA B\ngit push origin main\n: '", "cat <<A <<B\n'\nA\n'\nB\ngit push origin main", "cat <<",
+        "ls *(#qN); git push origin main", "echo \"$(git push origin main)\"", "echo \"`git push origin main`\"", "diff <(git push origin main) x",
+        "echo \"${x:-\"}\"}\"; git push origin main", "echo ${x:- # }; git push origin main", "echo \"$(cat <<'E'\nit's )\nE\n)\"; git push origin main",
+        "echo x >! .claude/settings.json", "echo x &>> .claude/settings.json", "ls 2>&1; git push origin main", "ls 2>&1 && git push origin main",
+        "git push origin main 2>&1", "git push 2>/dev/null origin main", "cat <<< x; git push origin main")],
     *[(f"still allowed: {c[:60]!r}", A(bash(c))) for c in (
         "# it's fine\nls -la", "echo a#b 'c # d' && ls", "echo \"it's\" # don't", "echo 'a > b; c | d'", "ls 2>&1 | tail -3 # don't",
-        "echo \"a \\\" b\"", "git log --format='%h > %s'", "echo ${#PATH}")],
+        "echo \"a \\\" b\"", "git log --format='%h > %s'", "echo ${#PATH}",
+        "grep -n '$(' docs/a.md", "grep -n ')' docs/a.md", "cat <<'END-OF'\nit's $(5\nEND-OF\nls", "echo '$X' \"\\$Y\"", "git commit -m 'costs $5 # x'",
+        "echo \"$(date +'%H:%M')\"", "ls >/dev/null 2>&1", "echo \"a\\nb\" | wc -l", "git log -1 --format=%s | cat -")],
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),

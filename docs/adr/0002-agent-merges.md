@@ -24,11 +24,11 @@ On 24 December 2026 the owner asked for merges and other routine work to run wit
 4. Before it allows that command, the guard asks GitHub about the pull request and checks that:
    - the call comes from the lead session, not from a helper agent or a review worktree
    - the pull request is open, is not a draft, targets `main` and does not come from a fork
-   - the head is `SHA`, and the first line under `## Judge verdict` in the description gives a PASS for it
+   - the head is `SHA`, and the first line under `## Judge verdict` in the description starts with `PASS at` and the hash of that commit, at least seven characters long
    - the running guard and its settings are the ones on `main`
    - no locked file changes. The locked files are everything in a `.claude` folder except `agents/`, `.github/rulesets/`, and any CODEOWNERS, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.mcp.json`. The owner merges those changes.
 5. All other use of `gh` goes through a short list of allowed commands and API writes. Merging any other way, approving, releasing, reading tokens and changing settings are not on it.
-6. When a review finds a Critical or High problem in work that is not merged, the lead agent fixes it and tells the owner in the next summary, instead of stopping to ask. Guide section 4.3 lists when it still stops.
+6. When a review finds a Critical or High problem in work that is not merged, the lead agent fixes it without waiting for the owner. It tells the owner at once about a Critical finding, and in the next summary about a High one. Guide section 4.3 lists when it still stops.
 7. Independence does not change. The agent that built a change never reviews it, and the judge is always a separate agent.
 
 ## Consequences

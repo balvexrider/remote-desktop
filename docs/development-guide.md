@@ -456,7 +456,7 @@ Pull requests and merging:
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
 - Merge method: squash merge, with the pull request title and description as the commit message.
 - The lead agent merges, and helper agents never do. The owner merges what section 0.5 reserves. `/ship` and `/steward` are instructed never to merge.
-- Before merging, the lead agent checks that the judge returned PASS for the head commit and that the report is on the pull request, that no Critical or High finding is open, that every check is green, that the ruleset check passes, and that the title and description are ready to become the commit message. The first line under `## Judge verdict` gives the PASS and the commit. It then runs the command in ADR 0002, and the guard hook checks the conditions listed there. If the report describes a security weakness that is still open, the public copy carries only a neutral reference (section 2.10).
+- Before merging, the lead agent checks that the judge returned PASS for the head commit and that the report is on the pull request, that no Critical or High finding is open, that every check is green, that the ruleset check passes, and that the title and description are ready to become the commit message. The first line under `## Judge verdict` starts with `PASS at` and the commit hash. It then runs the command in ADR 0002, and the guard hook checks the conditions listed there. If the report describes a security weakness that is still open, the public copy carries only a neutral reference (section 2.10).
 - For a merge that stays with the owner, the lead agent sends a summary and the same command. The owner runs it in their own prompt, or merges in the browser after checking that the head is the judged commit. The owner never signs in to `gh` with the browser login on the agents' machine.
 - A merged change that turns out to be wrong is undone with a revert pull request, which goes through the same checks.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
@@ -672,7 +672,7 @@ When work stops, the lead agent:
 3. proposes the fix or the return point (design, plan or build)
 4. resumes only after the owner agrees, and re-runs every stage from the return point.
 
-Rule 2 does not wait for the owner when a review finds the problem in work that is not merged. The lead agent fixes it in stage I, the reviewer who found it confirms the fix, the judge still has to return PASS, and the owner reads about it in the next summary. The lead agent still stops and asks if the fix needs a change to the approved plan or if any other stop rule applies, for example because the fix has failed three times, a secret has leaked, `main` is broken or a released version is affected.
+Rule 2 does not wait for the owner when a review finds the problem in work that is not merged. The lead agent fixes it in stage I, the reviewer who found it confirms the fix, and the judge still has to return PASS. The owner hears about a Critical finding at once, and about a High one in the next summary. The lead agent still stops and asks if the fix needs a change to the approved plan or if any other stop rule applies, for example because the fix has failed three times, a secret has leaked, `main` is broken or a released version is affected.
 
 Work across the whole project stops when:
 
@@ -1524,7 +1524,7 @@ Guide step: N.M. Plan: docs/plans/...
 |---|---|---|---|
 
 ## Judge verdict
-PASS / CONDITIONAL PASS / FAIL / NOT VERIFIED, score, link to report
+<PASS, CONDITIONAL PASS, FAIL or NOT VERIFIED> at <commit hash>, score, link to report
 
 ## Security checklist
 - [ ] Untrusted input validated and fuzzed where parsed
