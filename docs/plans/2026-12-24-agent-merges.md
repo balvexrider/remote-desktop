@@ -12,7 +12,7 @@ A guide change under section 0.4 that also changes the guard hook, so it follows
 
 ## Simplicity ladder
 
-The guard already parses commands and runs `git`. The change stays in that file and adds no dependency. Comparing the whole merge command with one exact text is simpler and safer than checking its parts, and a short list of allowed `gh` commands replaces a growing list of banned ones.
+The guard already parses commands and runs `git`. The change stays in that file and adds no dependency. Comparing the whole merge command with one exact text is simpler and safer than checking its parts, and a short list of allowed `gh` commands replaces a growing list of banned ones. The reviews showed that the guard read a command in several passes that could disagree, so one reader replaces them. It is the largest part of the change.
 
 ## Tasks in order
 

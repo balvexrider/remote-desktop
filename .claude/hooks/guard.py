@@ -21,8 +21,8 @@ blocks the call when the hook times out. Without that setting Claude Code lets a
 hook's call through. Both were shown live on Claude Code 2.1.345 (see the evidence record).
 Bash commands over 64 KB are denied so the checks finish well inside the timeout.
 
-Not inspected: the contents of script files, heredoc bodies, and code fed to an
-interpreter on standard input. The known limits are listed in
+Not inspected: the contents of script files, heredoc bodies apart from the substitutions the
+shell runs in them, and code fed to an interpreter on standard input. The known limits are listed in
 docs/evidence/2026-12-11-step-1.4-hook-demo.md.
 
 Files under tests/fixtures/, testdata/ or test-vectors/ are exempt from the secret checks so
@@ -96,6 +96,8 @@ GH_ALLOWED = {  # everything else is denied, such as merging, approving, releasi
 GH_API_WRITES = re.compile(
     r"repos/[\w.{}-]+/[\w.{}-]+/(issues(/\d+(/(comments|labels(/[\w%-]+)?|assignees))?)?|issues/comments/\d+"
     r"|pulls(/\d+(/(comments(/\d+/replies)?|requested_reviewers))?)?|pulls/comments/\d+|labels(/[\w%-]+)?|milestones(/\d+)?)")
+GH_RESOLVE = re.compile(  # the ruleset wants review threads resolved, and only GraphQL can do it
+    r"mutation(\([^\s\w]\w+:ID!\))?\{resolveReviewThread\(input:\{threadId:(\"[\w-]+\"|[^\s\w\"]\w+)\}\)\{thread\{(id|isResolved)\}\}\}")
 GH_API_VALUE_LONG = {"--method", "--header", "--jq", "--template", "--field", "--raw-field", "--input", "--cache",
                      "--preview", "--hostname"}
 GH_API_VALUE_SHORT = "XHqtfFp"
@@ -130,9 +132,10 @@ WRAPPER_VALUE_OPTS = {  # commands that run another command, and their options t
     "command": set(), "builtin": set(), "nohup": set(), "exec": {"-a"}, "time": {"-o", "-f"},
     "sudo": {"-u", "-g", "-h", "-C", "-D", "-p", "-r", "-t", "-U", "-T"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n"}, "stdbuf": {"-i", "-o", "-e"},
-    "caffeinate": {"-t", "-w"}, "noglob": set(), "nocorrect": set(), "gtimeout": {"-s", "--signal", "-k", "--kill-after"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
+    "caffeinate": {"-t", "-w"}, "noglob": set(), "nocorrect": set(), "coproc": set(), "repeat": set(), "always": set(), "gtimeout": {"-s", "--signal", "-k", "--kill-after"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
 }
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf"}
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
 FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
@@ -213,13 +216,17 @@ class Op(str):
     """A shell operator or redirect. Quoted, the same characters are part of a plain word."""
 
 
+class Close(str):
+    """An unquoted } or ]]. In zsh a command can follow it directly, or it can be a plain argument."""
+
+
 SUB = "$__SUB__"  # stands for the output of a substitution
 BARE = "\ue000"  # a $ outside quotes: when the variable is empty, the word disappears
 LITERAL = "\ue001"  # a $ the shell leaves alone
-VARIABLE = re.compile(f"[${BARE}]\\{{?([A-Za-z_][A-Za-z0-9_]*)\\}}?")
+VARIABLE = re.compile(f"[${BARE}](?:([A-Za-z_][A-Za-z0-9_]*)|\\{{([A-Za-z_][A-Za-z0-9_]*)\\}})")
 OPERATOR = re.compile(r"<<<|<<-?|<>|<&|<|>>?&[|!]?|&?>>?[|!]?|&&|\|\||\|&|[;&|()]")
-PLAIN = re.compile(r"[^\s\\'\"$`#;&|()<>]+")
-DELIMITER = re.compile(r"[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|()<>'\"\\])+)")
+PLAIN = re.compile(r"[^ \t\n\\'\"$`#;&|()<>]+")  # a shell splits words only at a space, tab or new line
+DELIMITER = re.compile(r"[ \t]*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^ \t\n;&|()<>'\"\\$`])+)")
 
 
 def unmatched():
@@ -234,12 +241,14 @@ def expansion(text, i, bodies, mark):
             if j >= len(text):
                 raise unmatched()
             j += 2 if text[j] == "\\" else 1
-        bodies.append(re.sub(r"\\([`\\$])", r"\1", text[i + 1:j]))
+        bodies.append(re.sub(r"\\([`\\$])" if mark == BARE else r"\\([`\\$\"])", r"\1", text[i + 1:j]))
         return SUB, j + 1
     if text.startswith("$(", i):
         j = read_shell(text, i + 2, True)[2]
         bodies.append(text[i + 2:j - 1])
         return SUB, j
+    if text.startswith("$[", i):
+        raise Deny("`$[` cannot be checked. Write the sum as `$((...))`.")
     if not text.startswith("${", i):
         return mark, i + 1
     j = i + 2
@@ -250,7 +259,9 @@ def expansion(text, i, bodies, mark):
             j += 2
         elif text[j] == '"':
             j = double_quoted(text, j + 1, bodies)[1]
-        elif text[j] == "'" and mark == BARE:
+        elif text[j] == "'":
+            if mark != BARE:
+                raise Deny("a single quote inside a quoted `${...}` means different things to different shells. Put it in a variable first.")
             j = text.find("'", j + 1) + 1
             if not j:
                 raise unmatched()
@@ -278,6 +289,26 @@ def double_quoted(text, i, bodies):
     return "".join(out), i + 1
 
 
+def read_heredoc(text, i, name, tabs, quoted, bodies):
+    """Reads a heredoc body from the start of its first line. Returns where the end line ends."""
+    start, before = i, ""
+    while i < len(text):
+        stop = text.find("\n", i)
+        stop = len(text) if stop < 0 else stop
+        line = text[i:stop].lstrip("\t") if tabs else text[i:stop]
+        if not quoted and (before.endswith("\\") and name.endswith(line) and line or line == name + "\\"):
+            break  # a backslash joins this line to another, so the end line is not certain
+        if line == name:
+            while not quoted and start < i:  # the shell runs substitutions in the body
+                if text[start] in "$`":
+                    start = expansion(text, start, bodies, "$")[1]
+                else:
+                    start += 2 if text[start] == "\\" else 1
+            return stop + 1
+        i, before = stop + 1, line
+    raise Deny(f"the end line `{name}` of the heredoc is missing or unclear, so what follows cannot be checked.")
+
+
 def read_shell(text, i=0, inside=False):
     """Reads a command the way a shell does, in one pass, so that quotes, comments, heredocs and
     substitutions cannot be mistaken for each other. Returns the words and operators, the bodies of all
@@ -295,6 +326,9 @@ def read_shell(text, i=0, inside=False):
         run = PLAIN.match(text, i)
         if run:
             piece, i = run.group(), run.end()
+            if word is None and piece in ("}", "]]") and text[i:i + 1] in ("", *" \t\n;&|()<>"):
+                tokens.append(Close(piece))
+                continue
         elif c == "\\":
             n = text[i + 1:i + 2]
             i += 2
@@ -310,6 +344,8 @@ def read_shell(text, i=0, inside=False):
             piece = text[start:j]
             if c == "$":  # $'...' has escapes such as \' and \x67
                 piece = piece.encode("ascii", "backslashreplace").decode("unicode_escape")
+                if "\0" in piece:
+                    raise unmatched()
             piece, i = piece.replace("$", LITERAL), j + 1
         elif c == '"' or text.startswith('$"', i):
             piece, i = double_quoted(text, i + (1 if c == '"' else 2), bodies)
@@ -335,42 +371,45 @@ def read_shell(text, i=0, inside=False):
             end_word()
             tokens.append(Op(";"))
             i += 1
-            for name, tabs in heredocs:
-                while i < len(text):
-                    stop = text.find("\n", i)
-                    stop = len(text) if stop < 0 else stop
-                    line, i = text[i:stop], stop + 1
-                    if (line.lstrip("\t") if tabs else line) == name:
-                        break
+            for heredoc in heredocs:
+                i = read_heredoc(text, i, *heredoc, bodies)
             heredocs = []
             continue
-        if c.isspace():
+        if c in " \t":
             end_word()
             i += 1
             continue
+        if re.compile(r"<\d*-\d*>").match(text, i):  # a zsh pattern for numbers, not two redirects
+            raise Deny("a number pattern such as `<1-9>` cannot be checked. Write the names out.")
         op = OPERATOR.match(text, i).group()
         i += len(op)
         if op[0] in "<>" and word and "".join(word).isdigit():
             word = None  # the number in 2>file
+        index = op.startswith("<<") and word and "[" in "".join(word)  # a sum, as in a[1<<2]=3
+        if op == "(" and word and "".join(word).endswith("="):
+            word.append(SUB)  # an array: its value is not followed
         end_word()
         if op in ("<<", "<<-"):
             name = DELIMITER.match(text, i)
-            if not name or any(brackets):
+            if not name or any(brackets) or index or text[name.end():name.end() + 1] in ("$", "`", "("):
                 raise Deny("this `<<` cannot be told apart from a heredoc. Write the heredoc or the sum in its plain form.")
             i = name.end()
             heredocs.append((re.sub(r"\\(.)|'([^']*)'|\"([^\"]*)\"", lambda m: m.group(1) or m.group(2) or m.group(3) or "",
-                                    name.group(1)), op == "<<-"))
+                                    name.group(1)), op == "<<-", bool(re.search(r"[\\'\"]", name.group(1)))))
             continue
         if op == "(":
             brackets.append(text[i:i + 1] == "(" or any(brackets))
         elif op == ")" and brackets:
             brackets.pop()
         elif op == ")" and inside:
-            if "case" in tokens and "esac" not in tokens:
+            if heredocs:
+                raise unmatched()
+            if "esac" not in tokens and any(t == "case" and (not k or isinstance(tokens[k - 1], Op) or tokens[k - 1] in KEYWORDS)
+                                            for k, t in enumerate(tokens)):
                 raise Deny("a `case` inside a substitution cannot be checked. Put it in a script file.")
             return tokens, bodies, i
         tokens.append(Op(op))
-    if inside:
+    if inside or heredocs:
         raise unmatched()
     end_word()
     return tokens, bodies, i
@@ -384,15 +423,18 @@ def segments(tokens):
         if not isinstance(t, Op):
             seg.append(t)
         elif "<" in t or ">" in t:
-            i += 1
-            nxt = tokens[i] if i < len(tokens) and not isinstance(tokens[i], Op) else ""
-            if nxt and t[0] != "<" and not (t.endswith("&") and (nxt.isdigit() or nxt == "-")):
-                targets.append(nxt)
+            if i + 1 < len(tokens) and not isinstance(tokens[i + 1], Op):
+                i += 1
+                if ">" in t and not (t.endswith("&") and (tokens[i].isdigit() or tokens[i] == "-")):
+                    targets.append(tokens[i])
         else:
             out.append((seg, targets))
             seg, targets = [], []
         i += 1
     out.append((seg, targets))
+    if sum(isinstance(t, Close) for t in tokens) > 100:
+        raise Deny("this command has too many closing brackets to check. Put it in a script file.")
+    out += [(s[k + 1:], []) for s, _ in out for k, w in enumerate(s) if isinstance(w, Close)]  # check both readings
     return [(s, r) for s, r in out if s or r]
 
 
@@ -400,7 +442,8 @@ def expand(word, env):
     """The words the shell makes of one word, using variables from the same command and the session.
     Unknown variables stay as written."""
     def value(m):
-        return env.get(m.group(1), os.environ.get(m.group(1), m.group(0)))
+        name = m.group(1) or m.group(2)
+        return env.get(name, os.environ.get(name, m.group(0)))
     out = VARIABLE.sub(value, word)
     if BARE in word and (not out or VARIABLE.fullmatch(word)):
         return [w.replace(BARE, "$") for w in out.split()]
@@ -604,8 +647,8 @@ def check_gh(words):
     if endpoint == "graphql":
         if any("=@" in w or w == "--input" or w.startswith("--input=") for w in rest) or "$" in body:
             raise Deny("GraphQL queries from a file, a variable or a substitution cannot be checked. Pass the query inline.")
-        if re.search(r"\bmutation\b", body, re.I):
-            raise Deny("GraphQL mutations are not allowed. Use a listed `gh` command.")
+        if re.search(r"\bmutation\b", GH_RESOLVE.sub("", body), re.I):
+            raise Deny("GraphQL mutations are not allowed, except resolving one review thread. Use a listed `gh` command.")
     elif method != "GET" and not GH_API_WRITES.fullmatch(endpoint):
         raise Deny(f"`gh api {method} {endpoint}` is not on the guard's list. Agents write only to issues, pull requests, labels "
                    "and milestones through the API (ADR 0002).")
@@ -857,6 +900,8 @@ def extract_dest(cmd, args):
 def take_assignments(words, env):
     while words and ASSIGNMENT.match(words[0]):
         k, v = words[0].split("=", 1)
+        if k.endswith("+") or env.get(k, v) != v:  # changed in the same command: which value counts is not certain
+            k, v = k.rstrip("+"), SUB
         env[k] = v
         words = words[1:]
     return words
@@ -880,7 +925,7 @@ def unwrap(words, cwd, env, results, depth):
     while words:
         w = os.path.basename(words[0]).lower()
         if w == "function":
-            words = words[2:]
+            words = words[words.index("{") + 1:] if "{" in words else words[2:]
         elif w in KEYWORDS or w == "export":
             words = take_assignments(words[1:], env)
         elif w == "env":
@@ -914,6 +959,9 @@ def unwrap(words, cwd, env, results, depth):
                 words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s") else words[1:]
             if words and os.path.basename(words[0]).lower() == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
+            fixed = {"git": 1, "gh": 2}.get(os.path.basename(words[0]).lower(), 0) if words else 0
+            if fixed and (len(words) <= fixed or any(w.startswith("-") for w in words[1:fixed + 1])):
+                raise Deny("`xargs` would choose the subcommand, so it cannot be checked. Write the subcommand out.")
             if words and os.path.basename(words[0]).lower() in SHELLS | {"eval"}:
                 raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
         else:
@@ -972,6 +1020,10 @@ def check_words(words, targets, cwd, env, results, depth):
                 inner = list(itertools.takewhile(lambda w: w not in (";", "\\;", "+"), args[k + 1:]))
                 if inner:
                     check_words(inner, [], cwd, dict(env), results, depth + 1)
+    if cmd in SETS_VARIABLES:
+        env.update({a.split("=")[0]: SUB for a in args if a.split("=")[0] in env})
+    if cmd == "trap":
+        check_command(next((a for a in args if not a.startswith("-")), ""), cwd, dict(env), results, depth + 1)
     if cmd == "eval":
         if any("$" in a for a in args):
             raise Deny("`eval` of a variable or substitution cannot be checked. Run the command directly.")
@@ -1126,7 +1178,10 @@ def check_command(command, cwd, env, results, depth=0):
         raise Deny("command nesting is too deep to check.")
     if secret_content(command):
         raise Deny("the command contains what looks like a private key, token or password. Secrets are never handled by agents (CLAUDE.md).")
-    tokens, bodies, _ = read_shell(command)
+    try:
+        tokens, bodies, _ = read_shell(command)
+    except (UnicodeDecodeError, RecursionError):
+        raise unmatched()
     for sub in bodies:
         check_command(sub, cwd, dict(env), results, depth + 1)
     for words, targets in segments(tokens):
