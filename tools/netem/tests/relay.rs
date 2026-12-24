@@ -1,7 +1,7 @@
 //! Tests of the relay with real UDP packets over loopback.
 
 use std::io::{self, ErrorKind};
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver};
@@ -43,12 +43,14 @@ struct Path {
     input: UdpSocket,
     output: UdpSocket,
     receiver: UdpSocket,
+    /// Where the relay sends to: the receiver, unless a test changes it.
+    to: SocketAddr,
     counters: Arc<Counters>,
 }
 
 impl Path {
     fn new() -> Self {
-        let (sender, input) = (socket(), socket());
+        let (sender, input, receiver) = (socket(), socket(), socket());
         sender
             .connect(input.local_addr().expect("address"))
             .expect("connect");
@@ -56,7 +58,8 @@ impl Path {
             sender,
             input,
             output: socket(),
-            receiver: socket(),
+            to: receiver.local_addr().expect("address"),
+            receiver,
             counters: Arc::default(),
         }
     }
@@ -68,7 +71,7 @@ impl Path {
     fn start(&self, link: Link) -> (StopOnDrop, Receiver<io::Result<()>>) {
         let input = self.input.try_clone().expect("clone");
         let output = self.output.try_clone().expect("clone");
-        let to = self.receiver.local_addr().expect("address");
+        let to = self.to;
         let shaper = Shaper::new(link, 1 << 40, Instant::now()).expect("valid link");
         let counters = self.counters.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -101,9 +104,9 @@ impl Path {
         assert_eq!(got, Err(ErrorKind::WouldBlock));
     }
 
-    fn counted(&self) -> [u64; 3] {
+    fn counted(&self) -> [u64; 4] {
         let c = &self.counters;
-        [&c.bytes, &c.lost, &c.overflow].map(|n| n.load(Relaxed))
+        [&c.bytes, &c.lost, &c.overflow, &c.failed].map(|n| n.load(Relaxed))
     }
 }
 
@@ -134,20 +137,60 @@ fn packets_arrive_unchanged_in_order_and_not_before_the_delay() {
         assert_eq!(path.receive(), packets[2]);
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [8, 0, 0]);
+    assert_eq!(path.counted(), [8, 0, 0, 0]);
 }
 
+/// Lets a socket send packets of any size. macOS refuses more than 9216 bytes until the send
+/// buffer is larger, and the standard library cannot change that, so the system's own Perl does
+/// it on the socket it is given as standard input.
+///
+/// shortcut: needs `/usr/bin/perl`, use a development dependency if macOS stops including it
+#[cfg(target_os = "macos")]
+fn allow_large_packets(socket: &UdpSocket) {
+    use std::os::fd::OwnedFd;
+    use std::process::{Command, Stdio};
+
+    let shared = OwnedFd::from(socket.try_clone().expect("clone"));
+    let status = Command::new("/usr/bin/perl")
+        .args(["-MSocket", "-e"])
+        .arg("setsockopt(STDIN, SOL_SOCKET, SO_SNDBUF, 1 << 18) or die $!")
+        .stdin(Stdio::from(shared))
+        .status()
+        .expect("run perl");
+    assert!(status.success(), "set the send buffer: {status}");
+}
+
+/// Other systems send packets of any size from the start.
+#[cfg(not(target_os = "macos"))]
+fn allow_large_packets(_: &UdpSocket) {}
+
 #[test]
-fn large_packets_are_not_cut() {
+fn largest_ipv4_packet_is_not_cut() {
     let path = Path::new();
-    // macOS sends no more than 9216 bytes by default.
-    let packet: Vec<u8> = (0..9000).map(|i| (i % 251) as u8).collect();
+    allow_large_packets(&path.sender);
+    allow_large_packets(&path.output);
+    let packet: Vec<u8> = (0..65_507).map(|i| (i % 251) as u8).collect();
     path.run(FAST, || {
         path.sender.send(&packet).expect("send");
         assert!(path.receive() == packet, "the packet changed on the way");
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [9000, 0, 0]);
+    assert_eq!(path.counted(), [65_507, 0, 0, 0]);
+}
+
+/// The output is an IPv4 socket, so it cannot send to an IPv6 address.
+#[test]
+fn packets_that_cannot_be_sent_are_counted() {
+    let mut path = Path::new();
+    path.to = "[::1]:9".parse().expect("address");
+    path.run(FAST, || {
+        for _ in 0..3 {
+            path.sender.send(b"packet").expect("send");
+        }
+        wait_for(&path.counters.failed, 3);
+    })
+    .expect("clean stop");
+    assert_eq!(path.counted(), [18, 0, 0, 3]);
 }
 
 #[test]
@@ -162,7 +205,7 @@ fn lost_packets_are_counted_and_never_arrive() {
     })
     .expect("clean stop");
     path.assert_nothing_arrived();
-    assert_eq!(path.counted(), [0, 3, 0]);
+    assert_eq!(path.counted(), [0, 3, 0, 0]);
 }
 
 /// At 1 bit/s the first packet keeps the link busy for minutes, so the others find the queue
@@ -182,7 +225,7 @@ fn overflows_are_counted_and_stopping_abandons_packets_on_the_way() {
     })
     .expect("clean stop");
     path.assert_nothing_arrived();
-    assert_eq!(path.counted(), [4, 0, 2]);
+    assert_eq!(path.counted(), [4, 0, 2, 0]);
 }
 
 /// Without this the relay would ask an empty socket for packets as fast as it can.

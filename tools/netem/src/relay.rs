@@ -20,13 +20,16 @@ const STOP_CHECK: Duration = Duration::from_millis(100);
 /// What a [`relay`] has done so far. Other threads may read it while the relay runs.
 #[derive(Debug, Default)]
 pub struct Counters {
-    /// Payload bytes of the packets accepted by the link, without headers. Packets still on the
-    /// way are included.
+    /// Payload bytes of the packets accepted by the link, without headers. Packets that are still
+    /// on the way, are abandoned or fail to be sent are included.
     pub bytes: AtomicU64,
     /// Packets lost at random.
     pub lost: AtomicU64,
     /// Packets dropped because of the queue limit.
     pub overflow: AtomicU64,
+    /// Packets that the link delivered but the output socket could not send. In a working setup
+    /// this stays 0.
+    pub failed: AtomicU64,
 }
 
 /// Moves packets that arrive on `input` through the shaper, and sends them from `output` to `to`.
@@ -39,12 +42,17 @@ pub struct Counters {
 ///
 /// # Limits
 ///
-/// - Every UDP packet fits: payloads of up to 65,535 bytes pass unchanged.
+/// - Packets of any size are received whole. The largest UDP payload is 65,507 bytes over IPv4
+///   and 65,527 bytes over IPv6.
+/// - macOS refuses to send more than 9216 bytes from a socket with the default send buffer. To
+///   relay larger packets there, raise `SO_SNDBUF` on `output` first, and on the socket the
+///   packets come from. The standard library has no function for it.
 /// - Packets leave at their release time or later, never earlier. How much later depends on the
 ///   operating system's timers and load.
 /// - Up to 100,000 packets can be on the way. Beyond that the relay stops reading `input` until
 ///   one leaves, and the operating system drops what does not fit in the socket's buffer.
-/// - A packet that `output` fails to send is dropped, as on a real network, and not counted.
+/// - `output` must not be connected, and must be of the same address family as `to`. A packet
+///   that it cannot send is dropped and counted in [`Counters::failed`].
 /// - Packets are accepted from any sender.
 /// - `input` is switched to blocking mode and its read timeout is changed. This also affects its
 ///   clones, so nothing else should receive from it.
@@ -65,7 +73,8 @@ pub fn relay(
     input.set_read_timeout(Some(STOP_CHECK))?;
     let (on_the_way, arrivals) = sync_channel(MAX_IN_FLIGHT);
     thread::scope(|scope| {
-        thread::Builder::new().spawn_scoped(scope, || deliver(arrivals, output, to, stop))?;
+        thread::Builder::new()
+            .spawn_scoped(scope, || deliver(arrivals, output, to, counters, stop))?;
         // Dropped when this closure ends, which ends the other thread too.
         let on_the_way = on_the_way;
         let mut buf = vec![0; BUFFER_BYTES];
@@ -101,6 +110,7 @@ fn deliver(
     arrivals: Receiver<(Instant, Vec<u8>)>,
     output: &UdpSocket,
     to: SocketAddr,
+    counters: &Counters,
     stop: &AtomicBool,
 ) {
     for (release, packet) in arrivals {
@@ -114,13 +124,15 @@ fn deliver(
             }
             thread::sleep(wait.min(STOP_CHECK));
         }
-        let _ = output.send_to(&packet, to);
+        if output.send_to(&packet, to).is_err() {
+            counters.failed.fetch_add(1, Relaxed);
+        }
     }
 }
 
 /// Whether receiving can work again after this error. The first three only mean that nothing
-/// arrived in time. The others report that an earlier outgoing packet was refused, and each
-/// report is given once.
+/// arrived in time. The others report that an earlier outgoing packet was refused or could not
+/// reach its destination, and each report is given once.
 fn is_temporary(kind: ErrorKind) -> bool {
     matches!(
         kind,
@@ -129,5 +141,24 @@ fn is_temporary(kind: ErrorKind) -> bool {
             | ErrorKind::Interrupted
             | ErrorKind::ConnectionRefused
             | ErrorKind::ConnectionReset
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_about_earlier_packets_are_temporary() {
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            assert!(is_temporary(kind), "{kind:?}");
+        }
+    }
 }
