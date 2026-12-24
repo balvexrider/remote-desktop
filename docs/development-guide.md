@@ -431,7 +431,7 @@ Hosting and protection:
 - All tags are in the tag ruleset, which blocks creating, moving and deleting them. Only the owner creates tags, using the release procedure under "Versions and releases".
 - While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The judge's PASS on the head commit takes the place of that approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
 - The agents' `gh` login uses a fine-grained token for this repository only, with Contents, Pull requests and Issues read and write, and Actions, Commit statuses and Metadata read. It has nothing else, and it expires on 12 March 2027. The lead agent needs Contents write to merge. The token cannot change settings, rulesets or visibility, and the rulesets refuse direct pushes to `main` and new tags whatever the token allows. GitHub may accept release changes, branch renames and push protection bypasses from it, so the guard hook refuses everything through `gh` that is not on its short list (ADR 0002). Auto-merge stays off. The owner keeps admin access in the browser.
-- Token renewal: before the token expires, the owner creates a new one in the browser with the same repository, permissions and a new expiry date, pastes it into `gh auth login --with-token` in their own terminal, and deletes the old one. The owner never uses the browser login of `gh` on the agents' machine, because it stores a full-access credential that agents could use. The lead agent then checks that `GH_TOKEN` and `GITHUB_TOKEN` are not set, that `gh auth status --active` shows the project account with a `github_pat_` token, that the token cannot read any other repository of the account, that the expiry header is the new date, that reading the repository's Actions permissions and webhooks is refused with a 403, and that a merge still works at the next pull request. Then it updates the date here.
+- Token renewal: before the token expires, the owner creates a new one in the browser with the same repository, permissions and a new expiry date, pastes it into `gh auth login --with-token` in their own terminal, and deletes the old one. The owner never uses the browser login of `gh` on the agents' machine, because it stores a full-access credential that agents could use. The lead agent then checks that `GH_TOKEN` and `GITHUB_TOKEN` are not set, that `gh auth status --active` shows the project account with a `github_pat_` token kept in the keyring and not in a file, that the token cannot read any other repository of the account, that the expiry header is the new date, that reading the repository's Actions permissions and webhooks is refused with a 403, and that a merge still works at the next pull request. Then it updates the date here.
 - Known limit: agents can also use the browser through the browser extension, where the owner is signed in as admin, and the token does not limit what is done there. Agents use the browser only when the owner asks for it in chat, and never open repository settings pages.
 - While the project has no outside contributors, GitHub's interaction limits restrict issues, comments and pull requests to repository collaborators. A limit lasts at most six months, so the owner renews it every six months.
 - The project accepts no code from outside. Pull requests from other accounts are closed without merging. Security reports are welcome through private vulnerability reporting. Accepting outside code needs the owner's decision and a written rights agreement first (section 16).
@@ -974,7 +974,7 @@ Build the rendezvous and API service and the staging environment it runs in. In 
 | 4.7 | TURN: short-lived credential issuing, coturn configuration, region selection | `backend-engineer`, `devops-engineer` | `devops-pro` | `security-auditor` |
 | 4.8 | Audit log: append-only, hash-chained, retention job | `backend-engineer` | | `security-auditor` |
 | 4.9 | Staging environment: servers, TLS, reverse proxy, container deployment, PostgreSQL with backups and a tested restore, TURN relays, monitoring and alerting, deployment pipeline from `main`. The owner and the lead agent review the agents' token first (ADR 0002) | `devops-engineer` | `devops-pro`, `devops-guide` for steps the owner performs | `security-auditor` |
-| 4.10 | Code signing and signed builds: Apple Developer ID certificates and notarisation, Windows signing for a UK company (Artifact Signing or an OV certificate), signing in CI only, development builds of hosts and apps produced and signed by CI. Signing secrets live in a GitHub environment that only `main` may use and that needs the owner's approval. GitHub sees the owner and the agents as one user, so self-review stays allowed there and the agents' token never gets Deployments write. The step adds its files to the locked list in ADR 0002. | `devops-engineer` | `devops-pro`, `devops-guide` for steps the owner performs | `security-auditor`, `crypto-reviewer` |
+| 4.10 | Code signing and signed builds: Apple Developer ID certificates and notarisation, Windows signing for a UK company (Artifact Signing or an OV certificate), signing in CI only, development builds of hosts and apps produced and signed by CI. Signing secrets for development builds live in a GitHub environment that only `main` may use and that needs the owner's approval. Step 9.5 defines the one for releases, which are built from tags. GitHub sees the owner and the agents as one user, so self-review stays allowed there and the agents' token never gets Deployments write. The step adds its files to the locked list in ADR 0002. | `devops-engineer` | `devops-pro`, `devops-guide` for steps the owner performs | `security-auditor`, `crypto-reviewer` |
 
 ### Testing
 
@@ -1527,7 +1527,9 @@ Guide step: N.M. Plan: docs/plans/...
 |---|---|---|---|
 
 ## Judge verdict
-<PASS, CONDITIONAL PASS, FAIL or NOT VERIFIED> at <commit hash>, score, link to report
+<PASS, CONDITIONAL PASS, FAIL or NOT VERIFIED> at <commit hash>, <score>/100.
+
+<link to report>
 
 ## Security checklist
 - [ ] Untrusted input validated and fuzzed where parsed
@@ -1561,7 +1563,7 @@ Verdict rules:
 - FAIL if any applicable category scores 1 or 2, if Correctness or Security scores below 4, or if any Critical or High finding is open.
 - CONDITIONAL PASS if every applicable category scores 3 or more and Correctness and Security score 4 or more, but at least one category scores 3. The judge must list, for each category scoring 3, the specific condition that would raise it to 4. Conditions must not need new design work.
 - PASS if every applicable category scores 4 or more.
-- The judge states for each open Medium finding whether it agrees that it stays open. If it does not agree about one, the verdict is not a PASS.
+- The judge states for each open Medium finding whether it agrees that it stays open. If it does not agree about one, the verdict is a CONDITIONAL PASS at best, with fixing that finding as a condition.
 
 ### Appendix E: production readiness checklist
 

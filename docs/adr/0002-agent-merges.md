@@ -73,12 +73,13 @@ The owner agreed on 24 December 2026 that the limits of this setup may be public
 - It knows `git`, `gh` and the common ways to reach GitHub by HTTP. Another program that uses the stored login gets past it, and GitHub would accept its merge.
 - It does not read script files, code given to an interpreter on standard input, or the tools of browser and other extensions.
 - It cannot always work out a name or value that the shell computes while it runs, and it knows only a short list of programs that run other programs.
+- It knows the usual commands that change files. A formatter or another tool that edits files in place can still change the running guard in the main checkout. Every merge is then refused, because the guard no longer matches `main`.
 - Contrived shell forms can still hide a command from it. The exact forms are kept in the private record.
 - It refuses some harmless commands, such as a sum with `<<`, the zsh pattern `(#q...)`, a `case` inside a substitution, and some `[[ ... ]]` tests and arrays.
 - A very long command, or a merge check on a slow connection, can take longer than the hook's 15 second timeout. The call is then blocked without a useful message.
 - The hook covers the Bash tool. According to its documentation, Claude Code also sends commands of the Monitor tool to a Bash hook from version 2.1.314, so agents use at least that version. PowerShell is not in the hook's settings yet, and must be added before any work on Windows. If git changes line endings there, the running guard no longer matches `main` and every merge is refused.
 
-The list in the [step 1.4 record](../evidence/2026-12-11-step-1.4-hook-demo.md) is history. This change closes its limits on heredocs, on `flock` and `watch`, and on `gh repo edit`, `gh workflow run`, ruleset changes and agent definitions.
+The list in the [step 1.4 record](../evidence/2026-12-11-step-1.4-hook-demo.md) is history. This change closes its limits on heredocs, on `flock` and `watch`, on `git stash pop` in the main checkout, and on `gh repo edit`, `gh workflow run`, ruleset changes and agent definitions. The limits there that are not named as closed, here or in that record, still apply.
 
 ## Going back
 
