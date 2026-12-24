@@ -4,6 +4,23 @@
 //! passes the time in, so tests of it are exact and never sleep. [`relay`] runs real UDP packets
 //! through a shaper.
 //!
+//! Use this crate only as a development dependency or from test tools, never in a product.
+//!
+//! ```
+//! use netem::{Decision, Link, Shaper};
+//! use std::time::Instant;
+//!
+//! let link = Link::profile("slow").expect("a known profile");
+//! let now = Instant::now();
+//! let mut shaper = Shaper::new(link, 0x9E37_79B9_7F4A_7C15, now)?;
+//! match shaper.decide(1200, now) {
+//!     Decision::Release(arrival) => assert!(arrival > now + link.one_way_delay),
+//!     Decision::Lost => println!("lost at random"),
+//!     Decision::Overflow => println!("dropped, the queue is full"),
+//! }
+//! # Ok::<(), netem::LinkError>(())
+//! ```
+//!
 //! # The model
 //!
 //! 1. A packet is lost at random, at the configured rate, before it reaches the queue.
@@ -18,8 +35,10 @@
 //! # Limits
 //!
 //! - There is no jitter, reordering, duplication or corruption, and the bandwidth does not
-//!   change over time.
+//!   change over time. This is about the model. [`relay`] adds some jitter of its own.
 //! - Losses are independent of each other. Real links often lose packets in bursts.
+//! - A short run can lose a share of its packets that is far from the setting. Use several seeds
+//!   and report the loss that was counted.
 //! - Headers are those of IPv4 without options. IPv6 headers and link layer framing are not
 //!   counted, and neither is IP fragmentation: a large packet is sent or lost as a whole.
 //! - The queue is limited by waiting time, not by bytes or packets.
@@ -53,7 +72,7 @@ impl Link {
     /// The longest one-way delay a link may have, far above any real one.
     pub const MAX_ONE_WAY_DELAY: Duration = Duration::from_secs(60);
 
-    /// The link profile with this name, or `None` if there is no such profile.
+    /// Every link profile with its name.
     ///
     /// | Name | Bandwidth | One-way delay | Loss | Queue limit |
     /// |---|---|---|---|---|
@@ -62,22 +81,52 @@ impl Link {
     /// | `slow` | 1 Mbit/s | 40 ms | 0.5% | 200 ms |
     /// | `very-slow` | 256 kbit/s | 150 ms | 1% | 400 ms |
     ///
-    /// The feasibility study's streaming measurements used these values, so a change to them
-    /// makes later results impossible to compare with it.
+    /// The measurements in `spikes/stream-spike/README.md` used these values, so a change to them
+    /// makes later results impossible to compare with those.
+    pub const PROFILES: [(&str, Self); 4] = [
+        (
+            "lan",
+            Self {
+                bits_per_second: None,
+                one_way_delay: Duration::from_millis(1),
+                loss: 0.0,
+                queue_limit: Duration::from_millis(50),
+            },
+        ),
+        (
+            "broadband",
+            Self {
+                bits_per_second: Some(5_000_000),
+                one_way_delay: Duration::from_millis(15),
+                loss: 0.001,
+                queue_limit: Duration::from_millis(100),
+            },
+        ),
+        (
+            "slow",
+            Self {
+                bits_per_second: Some(1_000_000),
+                one_way_delay: Duration::from_millis(40),
+                loss: 0.005,
+                queue_limit: Duration::from_millis(200),
+            },
+        ),
+        (
+            "very-slow",
+            Self {
+                bits_per_second: Some(256_000),
+                one_way_delay: Duration::from_millis(150),
+                loss: 0.01,
+                queue_limit: Duration::from_millis(400),
+            },
+        ),
+    ];
+
+    /// The profile with this name in [`Link::PROFILES`], or `None` if there is no such profile.
     pub fn profile(name: &str) -> Option<Self> {
-        let (bits_per_second, delay_ms, loss, queue_ms) = match name {
-            "lan" => (None, 1, 0.0, 50),
-            "broadband" => (Some(5_000_000), 15, 0.001, 100),
-            "slow" => (Some(1_000_000), 40, 0.005, 200),
-            "very-slow" => (Some(256_000), 150, 0.01, 400),
-            _ => return None,
-        };
-        Some(Self {
-            bits_per_second,
-            one_way_delay: Duration::from_millis(delay_ms),
-            loss,
-            queue_limit: Duration::from_millis(queue_ms),
-        })
+        Self::PROFILES
+            .into_iter()
+            .find_map(|(profile, link)| (profile == name).then_some(link))
     }
 }
 

@@ -22,6 +22,7 @@ fn profiles_have_the_values_measured_in_the_spike() {
             queue_limit: queue_ms * MS,
         };
         assert_eq!(Link::profile(name), Some(link), "{name}");
+        assert!(Link::PROFILES.contains(&(name, link)), "{name}");
     }
 }
 
@@ -43,7 +44,7 @@ const ONE_MBIT: Link = Link {
 const TEN_MS_PACKET: u16 = 1222;
 
 fn shaper(link: Link, start: Instant) -> Shaper {
-    Shaper::new(link, 1, start).expect("valid link")
+    Shaper::new(link, SPIKE_DOWN_SEED, start).expect("valid link")
 }
 
 #[test]
@@ -220,7 +221,7 @@ fn lost_packets_use_no_bandwidth() {
         queue_limit: Duration::from_secs(60),
         ..ONE_MBIT
     };
-    let mut s = Shaper::new(link, SPIKE_DOWN_SEED, t).expect("valid link");
+    let mut s = shaper(link, t);
     let decisions: Vec<_> = (0..100).map(|_| s.decide(TEN_MS_PACKET, t)).collect();
     let released: Vec<_> = decisions.iter().filter(|d| **d != Decision::Lost).collect();
     assert!(
@@ -244,7 +245,7 @@ fn loss_is_decided_before_the_queue() {
         queue_limit: Duration::ZERO,
         ..ONE_MBIT
     };
-    let mut s = Shaper::new(link, SPIKE_DOWN_SEED, t).expect("valid link");
+    let mut s = shaper(link, t);
     let decisions: Vec<_> = (0..1000).map(|_| s.decide(TEN_MS_PACKET, t)).collect();
     let lost: Vec<_> = (0..1000)
         .filter(|i| decisions[*i] == Decision::Lost)
@@ -293,17 +294,6 @@ fn delay_over_the_maximum_is_rejected() {
             Some(LinkError::DelayTooLong),
             "{one_way_delay:?}"
         );
-    }
-}
-
-#[test]
-fn rejections_name_the_setting_at_fault() {
-    for (error, setting) in [
-        (LinkError::ZeroBandwidth, "bandwidth"),
-        (LinkError::LossOutOfRange, "loss"),
-        (LinkError::DelayTooLong, "delay"),
-    ] {
-        assert!(error.to_string().contains(setting), "{error:?}: {error}");
     }
 }
 

@@ -5,5 +5,3 @@ edition = "2024"
 publish = false
 license-file = "../../LICENSE"
 description = "In-process emulator of one direction of a slow or lossy network link, for tests"
-
-[dependencies]
