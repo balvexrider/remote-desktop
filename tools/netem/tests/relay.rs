@@ -2,8 +2,9 @@
 
 use std::io::{self, ErrorKind};
 use std::net::UdpSocket;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,13 +28,22 @@ fn socket() -> UdpSocket {
     socket
 }
 
+/// Stops the relay, also when a test fails.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
 /// A sender, the relay's two sockets and a receiver, all on loopback.
 struct Path {
     sender: UdpSocket,
     input: UdpSocket,
     output: UdpSocket,
     receiver: UdpSocket,
-    counters: Counters,
+    counters: Arc<Counters>,
 }
 
 impl Path {
@@ -47,35 +57,35 @@ impl Path {
             input,
             output: socket(),
             receiver: socket(),
-            counters: Counters::default(),
+            counters: Arc::default(),
         }
     }
 
-    /// Runs the relay while `test` runs, stops it and returns what the relay returned. Fails
-    /// if the relay does not end in time.
-    fn run(&self, link: Link, test: impl FnOnce()) -> io::Result<()> {
-        /// Stops the relay even if the test fails, so that the scope can end.
-        struct StopOnDrop<'a>(&'a AtomicBool);
-        impl Drop for StopOnDrop<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Relaxed);
-            }
-        }
-
-        let stop = AtomicBool::new(false);
+    /// Starts the relay in its own thread. Returns its stop flag and, once it ends, its result.
+    ///
+    /// Nothing waits for the thread itself, so a relay that never ends fails its test instead of
+    /// hanging it.
+    fn start(&self, link: Link) -> (StopOnDrop, Receiver<io::Result<()>>) {
+        let input = self.input.try_clone().expect("clone");
+        let output = self.output.try_clone().expect("clone");
         let to = self.receiver.local_addr().expect("address");
         let shaper = Shaper::new(link, 1 << 40, Instant::now()).expect("valid link");
-        let (done, result) = mpsc::channel();
-        thread::scope(|s| {
-            let stopper = StopOnDrop(&stop);
-            s.spawn(|| {
-                let ended = relay(&self.input, &self.output, to, shaper, &self.counters, &stop);
-                let _ = done.send(ended);
-            });
-            test();
-            drop(stopper);
-            result.recv_timeout(PATIENCE).expect("the relay ended")
-        })
+        let counters = self.counters.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopper = StopOnDrop(stop.clone());
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(relay(&input, &output, to, shaper, &counters, &stop));
+        });
+        (stopper, ended)
+    }
+
+    /// Runs the relay while `test` runs, stops it and returns what the relay returned.
+    fn run(&self, link: Link, test: impl FnOnce()) -> io::Result<()> {
+        let (stopper, ended) = self.start(link);
+        test();
+        drop(stopper);
+        ended.recv_timeout(PATIENCE).expect("the relay ended")
     }
 
     fn receive(&self) -> Vec<u8> {
@@ -205,22 +215,8 @@ fn broken_input_ends_the_relay_with_the_error() {
     let mut path = Path::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind to loopback");
     path.input = UdpSocket::from(OwnedFd::from(listener));
-    let (ended, wait) = mpsc::channel();
-    thread::spawn(move || {
-        let to = path.receiver.local_addr().expect("address");
-        let shaper = Shaper::new(FAST, 1, Instant::now()).expect("valid link");
-        let never = AtomicBool::new(false);
-        let result = relay(
-            &path.input,
-            &path.output,
-            to,
-            shaper,
-            &path.counters,
-            &never,
-        );
-        let _ = ended.send(result);
-    });
-    let result = wait
+    let (_stopper, ended) = path.start(FAST);
+    let result = ended
         .recv_timeout(PATIENCE)
         .expect("the relay ended by itself");
     assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::NotConnected));
@@ -231,25 +227,36 @@ fn broken_input_ends_the_relay_with_the_error() {
 #[test]
 fn refused_packet_does_not_end_the_relay() {
     let mut path = Path::new();
-    // Close the sender's socket, send to it, and open it again on the same port. If something
-    // else has taken the port meanwhile, start again with another one.
-    path.sender = loop {
-        let sender = socket();
-        let address = sender.local_addr().expect("address");
-        path.input = socket();
-        path.input.connect(address).expect("connect");
-        drop(sender);
-        path.input.send(b"nobody is there").expect("send");
-        if let Ok(sender) = UdpSocket::bind(address) {
-            break sender;
-        }
-    };
-    path.sender
-        .connect(path.input.local_addr().expect("address"))
-        .expect("connect");
+    (path.sender, path.input) = (0..10)
+        .find_map(|_| sender_and_input_with_a_refused_packet())
+        .expect("a refused packet");
     path.run(FAST, || {
         path.sender.send(b"packet").expect("send");
         assert_eq!(path.receive(), b"packet");
     })
     .expect("clean stop");
+}
+
+/// Returns `None` if something else took the sender's port while it was closed.
+///
+/// The refusal comes back shortly after the packet is sent, and only while the port is closed.
+/// Asking the input socket for it would use it up. So a second socket sends to the same port
+/// afterwards, and once that one is refused, the input socket's refusal has come back too.
+#[cfg(unix)]
+fn sender_and_input_with_a_refused_packet() -> Option<(UdpSocket, UdpSocket)> {
+    let (sender, input, witness) = (socket(), socket(), socket());
+    let address = sender.local_addr().expect("address");
+    input.connect(address).expect("connect");
+    witness.connect(address).expect("connect");
+    drop(sender);
+    input.send(b"nobody is there").expect("send");
+    witness.send(b"nobody is there").expect("send");
+    let refused = witness.recv(&mut [0; 1]).map_err(|e| e.kind());
+    if refused != Err(ErrorKind::ConnectionRefused) {
+        return None;
+    }
+    let sender = UdpSocket::bind(address).ok()?;
+    let to = input.local_addr().expect("address");
+    sender.connect(to).expect("connect");
+    Some((sender, input))
 }
