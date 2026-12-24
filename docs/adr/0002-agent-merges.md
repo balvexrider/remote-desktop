@@ -24,28 +24,28 @@ On 24 December 2026 the owner asked for merges and other routine work to run wit
 4. Before it allows that command, the guard asks GitHub about the pull request and checks that:
    - the call does not come from a review worktree or from a helper agent that Claude Code identifies
    - the pull request is open, is not a draft, targets `main` and does not come from a fork
-   - the head is `SHA`, the description has one `## Judge verdict` heading, and the line under it starts with `PASS at` and the hash of that commit, at least seven characters long
+   - the head is `SHA`, the description has one heading for the judge's verdict, `## Judge verdict`, and the line under it is `PASS at` and the hash of that commit, at least seven characters long, with nothing after it but the score
    - GitHub reports the checks of that commit as green, or no check has run
    - the running guard and its settings are the ones on `main`
-   - no locked file changes.
+   - no locked file changes, either in the pull request or in what the merge does to `main`.
 5. The owner merges every pull request that changes a locked file. The owner chose this list on 24 December 2026, after three reviewers found that the lead agent could otherwise merge changes to its own checks:
    - everything in a `.claude` folder, and any `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.mcp.json`
    - `docs/development-guide.md` and `docs/adr/`
    - `.github/rulesets/`, `.github/workflows/`, `.github/actions/` and any CODEOWNERS file
-   - `justfile`, `deny.toml`, `.gitleaks.toml`, `.gitleaksignore` and `.pre-commit-config.yaml`.
+   - `justfile` and `deny.toml` (also with a dot in front), `.gitleaks.toml`, `.gitleaksignore` and `.pre-commit-config.yaml`.
 
    Steps 1.6, 1.7 and 4.10 add any other file that decides whether a check passes.
 6. All other use of `gh` goes through a short list of allowed commands and API writes. Merging any other way, approving, releasing, reading tokens, changing settings and deleting comments are not on it. The one GraphQL change on the list resolves a review thread. Only the lead agent uses it, after the reviewer who opened the thread has confirmed the fix, and never on a thread the owner opened.
 7. When a review finds a Critical or High problem in work that is not merged, the lead agent fixes it without waiting for the owner. It tells the owner at once about a Critical finding, and in the next summary about a High one. The same applies when a test or CI check fails, or the judge returns FAIL or NOT VERIFIED, on work that is not merged. Guide section 4.3 lists when the lead agent still stops and asks.
 8. A Medium finding that is not about security may stay open without asking the owner first. It needs a reason, a target step and the judge's agreement, and the summary to the owner lists it. The owner agreed to this and to the rule on failed checks on 24 December 2026. Leaving a security weakness open stays with the owner, whatever its severity.
-9. If the lead agent's own latest merge breaks `main`, it may undo that merge without waiting. Broken means that a CI check, the guard's self-checks or the tests of the workspace fail on `main`. The undo must be the exact reverse of that merge, confirmed by a fresh reviewer and the judge, and it uses the same merge command. The lead agent tells the owner at once, and waits for them before it tries the change again. The owner agreed to this on 24 December 2026.
+9. If the lead agent's own latest merge breaks `main`, it may undo that merge without waiting. Guide section 2.10 says when `main` counts as broken. The undo must be the exact reverse of that merge, confirmed by a fresh reviewer and the judge, and it uses the same merge command. The lead agent tells the owner at once, and waits for them before it tries the change again. An undo that would bring back a security weakness waits for the owner. The owner agreed to this on 24 December 2026.
 10. A tool under a copyleft licence may run on development machines and in CI. Nothing from it goes into the product (guide section 2.5).
 
 The agent that built a change still never reviews it, and the judge is always a separate agent. What changes is that no person approves routine designs, plans and merges.
 
 ## Consequences
 
-- Work no longer waits for the owner at each step. The owner gets a short summary after each merge and at each phase gate.
+- Most work no longer waits for the owner. A step that changes a locked file still does, for example each Phase 2 step that writes an ADR. The owner gets a short summary after each merge and at each phase gate.
 - No person looks at most changes before they reach `main`. A mistake that the reviewers and the judge both miss is found later.
 - Until step 1.7 adds required status checks, GitHub does not enforce any check before a merge. The judge, the reviews and the guard are the only barriers, and all three run on the agents' side.
 - The guard reads the verdict from the description, which the lead agent writes. It catches a mistake, such as a merge before the verdict or after a new commit, but not a false verdict. The lead agent also posts the judge's report, so after each merge a fresh subagent compares that report with what the judge returned in the session.
@@ -67,14 +67,16 @@ This replaces the matching rows of the note in the [step 1.5 evidence record](..
 
 ### Known limits of the guard
 
-The owner agreed on 24 December 2026 to publish that the token could change releases with only the guard in the way, and that the lead agent writes the verdict into the pull request. The other limits:
+The owner agreed on 24 December 2026 that the limits of this setup may be public, and approves the text of this section by merging pull request 5. Two were named to them: the token could change releases with only the guard in the way, and the lead agent writes the verdict into the pull request. The others:
 
 - The definition of the judge is in the owner's own agent folder, outside this repository, so the guard cannot lock it. Guide section 0.5 reserves changes to it to the owner.
+- It knows `git`, `gh` and the common ways to reach GitHub by HTTP. Another program that uses the stored login gets past it, and GitHub would accept its merge.
 - It does not read script files, code given to an interpreter on standard input, or the tools of browser and other extensions.
+- It cannot always work out a name or value that the shell computes while it runs, and it knows only a short list of programs that run other programs.
 - Contrived shell forms can still hide a command from it. The exact forms are kept in the private record.
-- It refuses some harmless commands, such as a sum with `<<`, the zsh pattern `(#q...)` and a `case` inside a substitution.
-- A very long command can take longer than the hook's 15 second timeout. The call is then blocked without a useful message.
-- The hook covers the Bash tool. According to its documentation, Claude Code also sends commands of the Monitor tool to a Bash hook from version 2.1.314, so agents use at least that version. PowerShell is not in the hook's settings yet, and must be added before any work on Windows.
+- It refuses some harmless commands, such as a sum with `<<`, the zsh pattern `(#q...)`, a `case` inside a substitution, and some `[[ ... ]]` tests and arrays.
+- A very long command, or a merge check on a slow connection, can take longer than the hook's 15 second timeout. The call is then blocked without a useful message.
+- The hook covers the Bash tool. According to its documentation, Claude Code also sends commands of the Monitor tool to a Bash hook from version 2.1.314, so agents use at least that version. PowerShell is not in the hook's settings yet, and must be added before any work on Windows. If git changes line endings there, the running guard no longer matches `main` and every merge is refused.
 
 The list in the [step 1.4 record](../evidence/2026-12-11-step-1.4-hook-demo.md) is history. This change closes its limits on heredocs, on `flock` and `watch`, and on `gh repo edit`, `gh workflow run`, ruleset changes and agent definitions.
 

@@ -24,7 +24,7 @@ This project lives under its own GitHub account and stays independent of the own
 
 ## Rules that are never broken
 
-- Only the lead session merges, with the one command in ADR 0002, after `development-judge` returns PASS for the head commit, every check is green and no Critical or High finding is open. Helper agents never merge. The owner merges changes that weaken a gate, and changes to the files ADR 0002 locks, such as this file, the guide, the ADRs, the guard, the agent definitions, the rulesets and the workflows (section 0.5 of the guide). Agents never start other sessions.
+- Only the lead session merges, with the one command in ADR 0002, after `development-judge` returns PASS for the head commit, every check is green and no Critical or High finding is open. Helper agents never merge. The owner merges changes that weaken a gate, and changes to the files ADR 0002 locks, such as this file, the guide, the ADRs, the guard, the agent definitions, the rulesets and the workflows (section 0.5 of the guide). Agents never start other sessions. The owner starts scheduled runs, and those never merge.
 - Agents never push to `main`, never create release tags and never release. Only the owner releases.
 - `/ship`, `/steward` and `/code-review ultra` are run only by the owner.
 - Agents never weaken a gate, a check, a hook, a branch rule or a budget, and never skip a stage of the workflow. Changing the guide needs a pull request with a `development-judge` PASS. A change that weakens a gate also needs an ADR and the owner's approval.

@@ -19,7 +19,7 @@ It is a safety net for well-meaning agents, backed by server-side branch protect
 settings.json denies when this script cannot run at all, and its `onFailure: "block"`
 blocks the call when the hook times out. Without that setting Claude Code lets a timed-out
 hook's call through. Both were shown live on Claude Code 2.1.345 (see the evidence record).
-Bash commands over 64 KB are denied so the checks finish well inside the timeout.
+It needs Python 3.9 or later. Bash commands over 64 KB are denied so the checks finish well inside the timeout.
 
 Not inspected: the contents of script files, heredoc bodies apart from the substitutions the
 shell runs in them, and code fed to an interpreter on standard input. ADR 0002 lists the
@@ -108,10 +108,13 @@ MERGE_ENV = ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN")
 OWNER_MERGES = re.compile(  # a pull request that changes one of these is merged by the owner
     r"(^|/)\.claude(/|$)|^\.github/(rulesets|workflows|actions)(/|$)|(^|/)codeowners$"
     r"|(^|/)(claude(\.local)?|agents)\.md$|(^|/)\.mcp\.json$|^docs/(development-guide\.md$|adr(/|$))"
-    r"|(^|/)(justfile|deny\.toml|\.gitleaks\.toml|\.gitleaksignore|\.pre-commit-config\.yaml)$", re.I)
-VERDICT_HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)|^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1|\Z)", re.S | re.M)  # comments, code blocks
-VERDICT_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]*judge verdict", re.I | re.M)
-VERDICT_PASS = re.compile(r"^## Judge verdict\s*\nPASS at ([0-9a-f]{7,40})(?:[.,]|\s*$)", re.M)
+    r"|(^|/)(\.?justfile|\.?deny\.toml|\.gitleaks\.toml|\.gitleaksignore|\.pre-commit-config\.yaml)$", re.I)
+VERDICT_HIDDEN = re.compile(  # comments, code blocks
+    r"<!--.*?(?:-->|\Z)|<pre\b.*?(?:</pre>|\Z)|^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", re.S | re.M | re.I)
+VERDICT_HEADING = re.compile(r"^ {0,3}#{1,6}[^\n]*verdict|^[^\n]*verdict[^\n]*\n {0,3}(?:=+|-+)[ \t]*$", re.I | re.M)
+VERDICT_PASS = re.compile(  # PASS at the hash and perhaps a score, with no other verdict in the same section
+    r"^## Judge verdict\s*\nPASS at ([0-9a-f]{7,40})(?:, [0-9]{1,3}/100)?\.?[ \t]*$"
+    r"(?!(?:\n(?!#)[^\n]*)*?\n[^\w\n]*(?:FAIL|CONDITIONAL|NOT VERIFIED))", re.M)
 LIVE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the .claude folder this guard runs from
 
 READ_CMDS = {
@@ -146,9 +149,10 @@ WRAPPER_VALUE_OPTS = {  # commands and zsh keywords that run another command, an
     "xcrun": {"--sdk", "--toolchain"},
     "arch": {"-arch", "-e", "-d"},
 }
-RUNNERS = {"watch", "flock", "ssh", "tmux", "launchctl", "osascript"}  # take a command in forms of their own
+RUNNERS = {"watch", "flock", "ssh", "tmux", "launchctl", "osascript", "parallel"}  # take a command in forms of their own
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
-SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf"}
+SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf", "print",
+                  "mapfile", "readarray", "getopts", "vared"}
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
 FIND_WRITE = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
@@ -177,14 +181,29 @@ def in_review(path, cwd):
 
 def guard_file(path, cwd):
     """True for the guard's files, and for a directory that holds them (removing it removes the guard)."""
-    if not path:  # as in sed -i ''
-        return False
-    full = resolve(path, cwd)
+    real = resolve(path, cwd)
+    full = real.lower()  # macOS and Windows ignore case
     if "/.worktrees/" in full:
         return False
     if "/.claude/hooks/" in full + "/" or re.search(r"/\.claude/settings(\.local)?\.json$", full):
         return True
-    return full.endswith("/.claude") or os.path.isdir(os.path.join(full, ".claude", "hooks"))
+    return full.endswith("/.claude") or os.path.isdir(os.path.join(real, ".claude", "hooks")) or glob_reaches_guard(path, cwd)
+
+
+def glob_reaches_guard(path, cwd):
+    """True when a pattern such as .claude/h* or **/*.py can match a guard file or its folder."""
+    parts = re.sub(r"\{[^{}]+\}", "*", resolve(path, cwd)).split("/")
+    first = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
+    base = "/".join(parts[:first])
+    if first is None or not live_checkout(base):
+        return False
+    while not os.path.exists(os.path.join(base, ".git")):
+        base = os.path.dirname(base)
+    names = [os.path.join(base, ".claude", n) for n in ("", "hooks", "hooks/guard.py", "settings.json", "settings.local.json")]
+    names, parts = [n.lower() for n in names], [part.lower() for part in parts]
+    pattern = "/".join(parts)
+    return any(fnmatch.fnmatch(n.rstrip("/"), pattern) if "**" in pattern else
+               n.rstrip("/").count("/") == len(parts) - 1 and all(map(fnmatch.fnmatch, n.split("/"), parts)) for n in names)
 
 
 def is_fixture(path):
@@ -211,10 +230,14 @@ def secret_content(text):
     return False
 
 
+def run_git(cwd, *args):
+    """Runs git without file watchers and without `git replace`, which can show one commit in place of another."""
+    return subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", cwd, *args],
+                          capture_output=True, text=True, errors="surrogateescape", timeout=GIT_TIMEOUT)
+
+
 def git(cwd, *args):
-    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, *args],
-                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
-    return r.stdout.strip()
+    return run_git(cwd, *args).stdout.strip()
 
 
 def commit_of(cwd, ref):
@@ -248,6 +271,7 @@ def unmatched():
     return Deny("the quotes or brackets in this command do not match up, so it cannot be checked. Fix them, or put the text in a file.")
 
 
+ZSH_FLAGS = re.compile(r"\$\{\((?:[A-Za-df-z@#%~-]|:[^:()]*:)*\)")  # such as ${(f)x} and ${(s:,:)x}, without the flag e
 NUMBER_PATTERN = re.compile(r"<\d*-\d*>")  # in zsh, <1-9> matches file names. It is not two redirects.
 
 
@@ -264,7 +288,8 @@ def expansion(text, i, bodies, mark):
     if text.startswith("$(", i):
         tokens, inner, j = read_shell(text, i + 2, True)
         opened = list(itertools.accumulate((t == "(") - (t == ")") if isinstance(t, Op) else 0 for t in tokens))
-        if text.startswith("$((", i) and text[j - 2:j] == "))" and 0 not in opened[:-1]:  # one pair of brackets around it all: a sum
+        if (text.startswith("$((", i) and text[j - 2:j] == "))" and 0 not in opened[:-1]  # one pair of brackets around it all
+                and not re.search(r"[#'\"\\\n;]", text[i:j])):  # and nothing that shells read differently: a sum
             bodies += inner
         else:
             bodies.append(text[i + 2:j - 1])
@@ -273,8 +298,8 @@ def expansion(text, i, bodies, mark):
         raise Deny("`$[` cannot be checked. Write the sum as `$((...))`.")
     if not text.startswith("${", i):
         return mark, i + 1
-    if re.compile(r"\$\{\([^)]*e").match(text, i):
-        raise Deny("`${(e)...}` runs commands found in a value, so it cannot be checked. Write the command out.")
+    if text.startswith("${(", i) and not ZSH_FLAGS.match(text, i):
+        raise Deny("these `${(...)}` flags cannot be checked, because `(e)` runs commands found in a value. Write the command out.")
     j = i + 2
     while text[j:j + 1] != "}":
         if j >= len(text):
@@ -436,7 +461,7 @@ def read_shell(text, i=0, inside=False):
                                     name.group(1)), op == "<<-", bool(re.search(r"[\\'\"]", name.group(1)))))
             continue
         if op == "(":
-            in_sum.append(text[i:i + 1] == "(" or any(in_sum) or inside and i == start + 1)
+            in_sum.append(text[i:i + 1] == "(" or inside and i == start + 1)
         elif op == ")" and in_sum:
             in_sum.pop()
         elif op == ")" and inside:
@@ -602,7 +627,7 @@ def check_merge(number, sha, cwd, helper):
         raise Deny("the local copy of main is out of date. Run `git fetch origin`, then try again.")
     if not (same_as_main(cwd, main, "hooks/guard.py") and same_as_main(cwd, main, "settings.json")):
         raise Deny("the running guard or its settings differ from main. Merge from a session in the main checkout, brought up to date.")
-    body = VERDICT_HIDDEN.sub("", pr["body"].replace("\r", ""))
+    body = VERDICT_HIDDEN.sub("", (pr["body"] or "").replace("\r", ""))
     verdict = len(VERDICT_HEADING.findall(body)) == 1 and VERDICT_PASS.search(body)
     checks = pr["commits"]["nodes"][-1]["commit"]["statusCheckRollup"]
     for ok, why in (
@@ -617,20 +642,26 @@ def check_merge(number, sha, cwd, helper):
     ):
         if not ok:
             raise Deny(f"pull request {number} cannot be merged: {why} (ADR 0002).")
-    diff = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, "diff", "--name-only", "--no-renames", "--no-relative",
-                           "-z", f"{main}...{sha}"], capture_output=True, text=True, errors="surrogateescape", timeout=GIT_TIMEOUT)
-    paths = [p for p in diff.stdout.split("\0") if p]
-    if diff.returncode or not paths:
-        raise Deny("the changes in this commit cannot be read. Run `git fetch origin` and check the hash.")
-    locked = [p for p in paths if OWNER_MERGES.search(p)]
-    if locked:
-        raise Deny(f"this pull request changes {ascii(locked[0])}. The owner merges changes to the files that "
-                   "define the guard, the rules and the checks (ADR 0002).")
+    # What the branch changes, and what the merge changes on main. They differ when main has moved a file.
+    result = git(cwd, "merge-tree", "--write-tree", main, sha).split("\n")
+    for revs in ((f"{main}...{sha}",), (main, result[0])):
+        diff = run_git(cwd, "diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", *revs)
+        paths = [p for p in diff.stdout.split("\0") if p]
+        locked = [p for p in paths if OWNER_MERGES.search(p)]
+        if diff.returncode or not paths or len(result) > 1 and not locked:
+            raise Deny("the changes in this commit cannot be read, or they conflict with main. Run `git fetch origin` and check the hash.")
+        if locked:
+            raise Deny(f"this pull request changes {ascii(locked[0])}. The owner merges changes to the files that "
+                       "define the guard, the rules and the checks (ADR 0002).")
 
 
 def check_text(command):
-    """A second barrier that does not depend on parsing: a command that mentions a merge through gh."""
+    """A second barrier that does not depend on parsing: a command that mentions a merge, or the file with the login of gh."""
     text = re.sub(r"[\"'\\]", "", command.replace("\\\n", " "))
+    if re.search(r"github\.com\S*/pulls/[^/\s]+/merge\b", text, re.I):
+        raise Deny("merging through the API is not allowed (ADR 0002).")
+    if re.search(r"\bgh/hosts\.yml", text, re.I):
+        raise Deny("the file that holds the login of `gh` is never read, copied or sent (CLAUDE.md).")
     if not re.search(r"\bgh\b", text, re.I):
         return
     if re.search(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|pulls/[^/\s]+/merge\b", text, re.I):
@@ -658,13 +689,19 @@ def gh_api(args):
                 if not value:
                     i += 1
                     value = args[i] if i < len(args) else ""
+        elif a.startswith("$"):
+            raise Deny("a `gh api` call with a word from a variable or substitution cannot be checked. Write it out.")
         elif endpoint is None:
             endpoint = a
+        if name in ("-H", "--header") and "override" in value.lower():
+            raise Deny("a `gh api` call that overrides its method cannot be checked (ADR 0002).")
         if name in ("-X", "--method"):
             method = value.upper()
         fields = fields or name in ("-f", "-F", "--field", "--raw-field", "--input")
         i += 1
     endpoint = re.sub(r"^(https?://[^/]+)?/*", "", endpoint or "").split("?")[0]
+    if re.search(r"\.\.|%2e", endpoint, re.I):
+        raise Deny("a `gh api` path with `..` cannot be checked. Write the real path.")
     return method or ("POST" if fields else "GET"), endpoint
 
 
@@ -685,7 +722,7 @@ def check_gh(words):
         if rest[0] not in GH_ALLOWED or len(rest) > 1 and rest[1] not in GH_ALLOWED[rest[0]] | {"--help", "-h"}:
             raise Deny(f"`gh {' '.join(rest[:2])}` is not on the guard's list. Only the owner approves, releases and changes "
                        "settings, and the lead merges only with the exact command in ADR 0002.")
-        if "--delete-last" in rest:
+        if any(w.startswith("--delete-last") for w in rest):
             raise Deny("comments are not deleted, because they are evidence (ADR 0002).")
         if rest[0] == "auth" and not set(rest[2:]) <= {"--active", "-a"}:
             raise Deny("`gh auth status` takes only `--active` here, because other options can print the token (CLAUDE.md).")
@@ -781,13 +818,34 @@ SHELL_PIPE = re.compile(r"\|\s*\"\s*(ba|z|da|k)?sh\b")
 
 
 def inline_pushes(code):
-    """True when inline code names git then push, or gh then merge, review or release, or pipes into a shell.
+    """True when inline code names git then push, or gh then merge, review, release or api, or pipes into a shell.
     One pass over the words, so the time stays linear."""
     words = re.findall(r"[A-Za-z]+", code)
     def later(first, seconds):
         i = next((k for k, w in enumerate(words) if w == first), None)
         return i is not None and any(w in seconds for w in words[i + 1:])
-    return later("git", {"push"}) or later("gh", {"merge", "review", "release"}) or bool(SHELL_PIPE.search(code))
+    return later("git", {"push"}) or later("gh", {"merge", "review", "release", "releases", "api"}) or bool(SHELL_PIPE.search(code))
+
+
+HTTP_READ = re.compile(  # options of curl that only read, and take no value
+    r"-[#46fgIikLNOqsSv]+|--(compressed|fail|globoff|head|include|location|progress-bar|remote-name|show-error|silent|verbose|version|help)")
+HTTP_READ_VALUE = re.compile(  # the same, with a value in the next word
+    r"-[#46fgIikLNOqsSv]*[Amow]|--(connect-timeout|max-time|output|retry|user-agent|write-out)")
+HTTP_READ_HEADER = re.compile(r"(accept|user-agent|x-github-api-version):", re.I)
+
+
+def http_reads(args):
+    """True when a curl call has only options that are known to read, and carries no login."""
+    left = iter(args)
+    for a in left:
+        if HTTP_READ_VALUE.fullmatch(a):
+            next(left, None)
+        elif a in ("-H", "--header"):
+            if not HTTP_READ_HEADER.match(next(left, "")):
+                return False
+        elif not HTTP_READ.fullmatch(a) and (a.startswith(("-", "$")) or "@" in a):
+            return False
+    return True
 
 
 INLINE_FLAGS = {"python3": "c", "python": "c", "node": "e", "ruby": "e", "perl": "eE"}
@@ -874,9 +932,7 @@ def live_checkout(path):
 
 
 def guard_differs(gcwd, *revs):
-    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", gcwd, "diff", "--quiet", "--no-ext-diff", *revs,
-                        "--", *GUARD_PATHSPECS], capture_output=True, timeout=GIT_TIMEOUT)
-    return r.returncode != 0
+    return run_git(gcwd, "diff", "--quiet", "--no-ext-diff", *revs, "--", *GUARD_PATHSPECS).returncode != 0
 
 
 def pull_is_safe(gcwd, args):
@@ -948,8 +1004,14 @@ def extract_dest(cmd, args):
 
 class Changed(str):
     """The value of a variable that changes within one command. It reads as unknown, because which value
-    counts is not certain, and it remembers the `last` one, which check_words tries as well."""
+    counts is not certain, and it remembers the `last` one, which check_words tries as well. decide() then
+    reads the whole command again with `plain` set, where each variable simply has its last assigned value."""
+    plain = used = False
+
     def __new__(cls, last):
+        cls.used = True
+        if cls.plain:
+            return str(last)
         value = super().__new__(cls, SUB)
         value.last = last
         return value
@@ -967,6 +1029,30 @@ def take_assignments(words, env):
         env[name] = v
         words = words[1:]
     return words
+
+
+def in_place_writer(words, cwd):
+    cmd = os.path.basename(words[0]).lower()
+    return cmd in WRITERS or cmd == "sed" and not review_allows("sed", words, cwd)
+
+
+def set_variables(cmd, args, cwd, env):
+    """Follows commands that set variables, such as `read X`, `local X=a`, `printf -v X a` and `for X in a b`."""
+    if cmd in ("for", "foreach", "select"):
+        values = args[2:]
+        risky = (v for v in values if guard_file(v, cwd) or secret_name(v))
+        if args:
+            env[args[0]] = Changed(next(risky, " ".join(values)))
+        return
+    if cmd in ("printf", "print"):  # only the name after -v
+        args = [a[2:] or b for a, b in zip(args, args[1:] + [""]) if a.startswith("-v")]
+    for a in args:
+        name, _, value = a.partition("=")
+        old = env.get(name, os.environ.get(name))
+        if old is not None:
+            env[name] = Changed(value or getattr(old, "last", old))
+        elif value:
+            env[name] = value
 
 
 def env_split_string(words):
@@ -1019,13 +1105,16 @@ def unwrap(words, cwd, env, results, depth):
             words = words[1:]
             while words and words[0].startswith("-"):
                 words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s") else words[1:]
+            words = unwrap(words, cwd, env, results, depth)
             if words and os.path.basename(words[0]).lower() == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
-            if [os.path.basename(w).lower() for w in words[:2]] == ["gh", "api"]:
-                raise Deny("`xargs gh api` cannot be checked, because `xargs` adds to the call. Write each call out.")
+            if words and os.path.basename(words[0]).lower() == "gh" and {"api", "comment"} & set(words[1:3]):
+                raise Deny("`xargs` adds options to this `gh` call, so it cannot be checked. Write each call out.")
             fixed = {"git": 1, "gh": 2}.get(os.path.basename(words[0]).lower(), 0) if words else 0
             if fixed and (len(words) <= fixed or any(w.startswith("-") for w in words[1:fixed + 1])):
                 raise Deny("`xargs` would choose the subcommand, so it cannot be checked. Write the subcommand out.")
+            if words and live_checkout(cwd) and in_place_writer(words, cwd):
+                raise Deny("`xargs` with a command that changes files could reach the live guard. Do this in a step worktree.")
             if words and os.path.basename(words[0]).lower() in SHELLS | {"eval"}:
                 raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
         else:
@@ -1062,6 +1151,7 @@ def check_words(words, targets, cwd, env, results, depth):
     if cmd.startswith("-"):
         raise Deny(f"`{words[0]}` is an option, not a command, so the command cannot be checked. Write the command out.")
 
+    # Such as =gh, {gh,release} and g[h]. The two lengths spare `[ ... ]`, `[[ ... ]]` and case patterns such as *.md).
     if len(words[0]) > 2 and (words[0][0] == "=" or "{" in words[0] or len(words) > 1 and re.search(r"[\[*?]", words[0])):
         raise Deny(f"the shell turns `{words[0]}` into another command, so it cannot be checked. Write the command out.")
 
@@ -1088,12 +1178,13 @@ def check_words(words, targets, cwd, env, results, depth):
         for k, a in enumerate(args):
             if a in ("-exec", "-execdir", "-ok", "-okdir"):
                 inner = list(itertools.takewhile(lambda w: w not in (";", "\\;", "+"), args[k + 1:]))
+                roots = list(itertools.takewhile(lambda w: not w.startswith("-"), args)) or ["."]
+                if inner and in_place_writer(inner, cwd) and any(guard_file(r, cwd) for r in roots):
+                    raise Deny("`find` with a command that changes files could reach the live guard. Do this in a step worktree.")
                 if inner:
                     check_words(inner, [], cwd, dict(env), results, depth + 1)
-    if cmd in SETS_VARIABLES:
-        for name, _, value in (a.partition("=") for a in args):
-            if name in env:
-                env[name] = Changed(value or getattr(env[name], "last", env[name]))
+    if cmd in SETS_VARIABLES and not Changed.plain:
+        set_variables(cmd, args, cwd, env)
     if cmd == "trap":
         check_command(next((a for a in args if not a.startswith("-")), ""), cwd, dict(env), results, depth + 1)
     if cmd == "eval":
@@ -1165,8 +1256,10 @@ def check_words(words, targets, cwd, env, results, depth):
                     raise Deny(f"git alias `{sub}` runs a shell command and cannot be checked. Run the commands directly.")
                 rest = alias.split() + rest[1:]
                 sub = rest[0]
-        if "$" in sub:
-            raise Deny("a git subcommand given by a variable or substitution cannot be checked. Write it out.")
+        if sub == "replace" or sub.startswith("credential"):
+            raise Deny(f"`git {sub}` is not allowed. It hides commits or reads the stored login.")
+        if "$" in sub or "{" in sub:
+            raise Deny("a git subcommand given by a variable, substitution or braces cannot be checked. Write it out.")
         review_git = "$" in gcwd or in_review(".", gcwd) or (reviewing and gcwd == cwd)
         if review_git:
             ok = review_git_allows(sub, rest)
@@ -1204,11 +1297,12 @@ def check_words(words, targets, cwd, env, results, depth):
 
     if cmd == "gh":
         check_gh(marked)
-        for i, a in enumerate(args):
-            option = re.match(r"(--dir|--output)(=|$)|-[DO]", a) if "download" in args else None
-            dest = option and (a[option.end():] or "".join(args[i + 1:i + 2]))
-            if dest and (guard_file(dest, cwd) or secret_name(dest)):
-                raise Deny(f"downloading to `{dest}` could replace the guard or write a secret. Use a folder under /tmp.")
+        if "download" in args:
+            options = [(i, a, re.match(r"(--dir|--output)(=|$)|-[DO]", a)) for i, a in enumerate(args)]
+            dests = [a[option.end():].removeprefix("=") or "".join(args[i + 1:i + 2]) for i, a, option in options if option]
+            for dest in dests or ["."]:
+                if guard_file(dest, cwd) or secret_name(dest) or "$" in dest and live_checkout(cwd):
+                    raise Deny(f"downloading to `{dest}` could replace the guard or write a secret. Give a folder under /tmp.")
         if touches_review and tuple(args[:2]) not in GH_READ:
             raise Deny("only read-only `gh` commands (view, diff, checks, list, status) are allowed in a review worktree (CLAUDE.md).")
         return cwd
@@ -1218,17 +1312,28 @@ def check_words(words, targets, cwd, env, results, depth):
                    "The lead removes a review worktree with `git worktree remove --force` from the main checkout.")
 
     # Writes outside review worktrees: secrets and the guard itself.
-    if cmd in WRITERS or (cmd == "sed" and not review_allows("sed", words, cwd)):
+    if cmd == "security" and re.search(r"^(find-.*-password|dump-keychain|export)$", " ".join(args[:1])):
+        raise Deny("agents never read stored passwords or logins (CLAUDE.md).")
+    if cmd in ("curl", "wget") and "github.com" in " ".join(args).lower() and (cmd == "wget" or not http_reads(marked[1:])):
+        raise Deny("only plain reads from GitHub go through `curl`, and none through `wget`. Everything else goes through `gh` (ADR 0002).")
+    if in_place_writer(words, cwd):
+        if cmd == "sed":
+            if live_checkout(cwd) and any("$" in a for a in marked[1:]):
+                raise Deny("`sed -i` with names from a variable or substitution could reach the live guard. Do this in a step worktree.")
+            args = [a for a in args if a]  # the empty suffix in sed -i ''
         dests = [a[3:] if a.startswith("of=") else a for a in args if not a.startswith("-") or a.startswith("of=")]
+        to = [re.sub(r"^(-t|--target-directory=?)", "", a) for a in args if a.startswith(("-t", "--target"))]
+        if cmd == "mv":
+            dests += filter(None, to)
         if cmd in ("cp", "install", "ln", "rsync"):
-            dests = dests[-1:]  # the sources are only read
+            dests = [d for d in dests + to if d] if to and cmd != "rsync" else dests[-1:]  # without -t the sources are only read
         if cmd in ("tar", "unzip"):
             dest = extract_dest(cmd, args)
             dests = [dest] if dest else []
         for d in dests:
             if guard_file(d, cwd):
                 raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
-        if cmd in ("cp", "mv", "install", "ln", "tee", "dd") and any(secret_name(d) for d in (dests if cmd in ("tee", "dd") else dests[-1:])):
+        if cmd in ("cp", "mv", "install", "ln", "tee", "dd", "sed") and any(secret_name(d) for d in (dests if cmd in ("tee", "dd", "sed") else dests[-1:])):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
     if cmd in ("openssl", "curl", "wget", "ssh-keygen", "rsync"):
         outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-o", "-O", "--output", "-f")]
@@ -1246,6 +1351,12 @@ def check_words(words, targets, cwd, env, results, depth):
         if inline_pushes(code):
             raise Deny("inline code that runs git push, gh merge, review or release, or a shell, cannot be checked. "
                        "Run the command directly.")
+    if cmd in RUNNERS:  # the command may start at any word
+        for k, a in enumerate(args):
+            if cmd in ("watch", "flock") and re.search(r"[^\w./:=@%+,-]", a):  # they give such text to a shell
+                check_command(" ".join(args[k:]), cwd, dict(env), results, depth + 1)
+            if os.path.basename(a).lower() in WRITERS | SHELLS | {"git", "gh", "sed"} and cmd != "ssh":
+                check_words(args[k:], [], cwd, dict(env), results, depth + 1)
     if cmd in RUNNERS and inline_pushes(" ".join(args)):
         raise Deny(f"`{cmd}` with git push, or gh merge, review or release, cannot be checked. Run the command directly.")
     return cwd
@@ -1291,7 +1402,7 @@ def decide(payload):
     cwd = payload.get("cwd") or os.getcwd()
     results = []
     try:
-        if tool == "PowerShell":
+        if tool == "PowerShell":  # settings.json does not send it here yet (ADR 0002, known limits)
             raise Deny("PowerShell commands cannot be checked yet. Use the Bash tool.")
         if tool == "Bash" or isinstance(tool_input.get("command"), str):  # any tool that runs a shell command
             command = tool_input.get("command", "")
@@ -1302,7 +1413,11 @@ def decide(payload):
                 check_merge(*exact.groups(), cwd, bool(payload.get("agent_id") or payload.get("agent_type")))
                 return None
             check_text(command)
+            Changed.plain = Changed.used = False
             check_command(command, cwd, {}, results)
+            if Changed.used:
+                Changed.plain = True
+                check_command(command, cwd, {}, [])
         elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             check_write(tool_input, cwd)
     except Deny as d:
