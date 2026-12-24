@@ -46,7 +46,7 @@ Date: 24 December 2026. The rules that follow from this research are in section 
 | Superpowers settles most conflicts itself and stops for four reasons only | Eleven stop rules (section 4.3) |
 | Superpowers allows five rounds of fixes, then may carry a finding forward | Work stops after three failed fixes, or while a High finding is open (section 4.3) |
 | Superpowers gives the task reviewer the builder's report | Reviewers never receive the builder's summary (section 3.1, stage H) |
-| Superpowers offers to merge locally | Only the owner merges (section 2.10) |
+| Superpowers offers to merge locally | Only the owner merges (section 2.10). Since version 1.7 of the guide, the lead agent merges too (ADR 0002) |
 | Ponytail asks for one small check on new logic | Test first, with coverage thresholds (sections 2.7 and 3.1) |
 | Ponytail asks every agent for short replies | Reviews need severity, location, scenario and evidence (appendix A) |
 | `/ponytail-task-to-pr` has its own shorter path from task to pull request | Every stage in section 3.1 applies |

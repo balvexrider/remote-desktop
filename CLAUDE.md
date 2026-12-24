@@ -24,7 +24,7 @@ This project lives under its own GitHub account and stays independent of the own
 
 ## Rules that are never broken
 
-- Only the lead session merges, with the one command in ADR 0002, after `development-judge` returns PASS for the head commit, every check is green and no Critical or High finding is open. Helper agents never merge. The owner merges changes that weaken a gate, and changes to the files ADR 0002 locks, such as the guard, the rulesets and this file (section 0.5 of the guide).
+- Only the lead session merges, with the one command in ADR 0002, after `development-judge` returns PASS for the head commit, every check is green and no Critical or High finding is open. Helper agents never merge. The owner merges changes that weaken a gate, and changes to the files ADR 0002 locks, such as this file, the guide, the ADRs, the guard, the agent definitions, the rulesets and the workflows (section 0.5 of the guide). Agents never start other sessions.
 - Agents never push to `main`, never create release tags and never release. Only the owner releases.
 - `/ship`, `/steward` and `/code-review ultra` are run only by the owner.
 - Agents never weaken a gate, a check, a hook, a branch rule or a budget, and never skip a stage of the workflow. Changing the guide needs a pull request with a `development-judge` PASS. A change that weakens a gate also needs an ADR and the owner's approval.
@@ -42,7 +42,7 @@ A Prepare, B Design, C Plan, D Isolate (branch, worktree and draft pull request)
 
 Steps that produce documents or carry out activities follow section 3.2.
 
-The lead session approves the design (stage B, when the step needs one) and the plan (stage C) before any code is written, and does not wait for the owner. Section 0.5 of the guide lists what stays with the owner.
+The lead session approves the design (stage B, when the step needs one) and the plan (stage C) before any code is written, after a fresh subagent has checked them, and does not wait for the owner. Section 0.5 of the guide lists what stays with the owner.
 
 ## Skills
 
@@ -65,9 +65,9 @@ Section 1.7 of the guide says how the installed skills are used together. When i
 Stop work on the step at once, and tell the owner, if any of these happens (section 4.3):
 
 1. A test or CI check fails from stage G onward, or on `main` at any time. Failing tests written first in stage E are expected.
-2. A Critical or High finding is open. If a review found it in work that is not merged, fix it in stage I without waiting for the owner, as section 4.3 of the guide sets out.
+2. A Critical or High finding is open.
 3. The judge returns FAIL or NOT VERIFIED.
-4. A banned licence, copied copyleft code, or an unapproved dependency is found.
+4. A banned licence outside what section 2.5 of the guide allows, copied copyleft code, or an unapproved dependency is found.
 5. A secret, key or credential is found in the repository or its history. Rotate it first, then remove it from history.
 6. A budgeted performance metric is more than 10% worse than baseline without an approved ADR.
 7. A change breaks compatibility with the previous protocol version or app release without a version bump and migration plan.
@@ -77,6 +77,8 @@ Stop work on the step at once, and tell the owner, if any of these happens (sect
 11. More than three tests are quarantined.
 
 After a stop: record what failed and the evidence in the pull request (privately if it concerns a live secret or an unreleased security fix), find the root cause with `superpowers:systematic-debugging`, propose the fix or the stage to return to, and continue only when the owner agrees. Then re-run every stage from the return point.
+
+Two exceptions, set out in sections 2.10 and 4.3 of the guide. Rules 1, 2 and 3 do not wait for the owner while the work is not merged: fix it, repeat the checks and tell the owner in the next summary, or at once for a Critical finding. If the lead session's own latest merge broke `main`, it may undo exactly that merge and tells the owner at once.
 
 All work on the project stops when:
 
