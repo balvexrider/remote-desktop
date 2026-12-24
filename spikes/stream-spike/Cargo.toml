@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "Phase 0 throwaway spike: screen capture -> H.264 -> WebRTC over an emulated slow link"
 
+# Makes this package its own workspace root. Without it, Cargo looks further up and finds the
+# manifest of the main checkout when this is built in a worktree under `.worktrees/`.
+[workspace]
+
 [dependencies]
 netem = { path = "../../tools/netem" }
 openh264 = "0.9.10"
