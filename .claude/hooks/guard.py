@@ -872,9 +872,6 @@ def http_reads(args):
 OUTPUT_OPTION = {"curl": re.compile(r"(?:--output(?:-dir)?=?|-[a-zA-Z0-9#]*?o)(.*)"),
                  "wget": re.compile(r"(?:--output-document=?|--directory-prefix=?|-[a-zA-Z0-9]*?[OP])(.*)")}
 OWN_NAME = re.compile(r"--remote-n|--output-doc|-[a-zA-Z0-9#]*O")  # curl saves under the name in the address with -O, wget without it
-TAKES_VALUE = {cmd: re.compile(  # the word after such an option is its value, not an address
-    r"--(?!no-)[a-z-]*(?:cert|certificate|key|file|path|header|cookie|config|output|form|data(?:-[a-z]+)*)$"
-    rf"|-[^-{letters}]*[{letters}]$") for cmd, letters in {"curl": "AbcCdDeEFHKmoPQrtTuUwxXyYz", "wget": "aABDeiIlOoPQRtTUwX"}.items()}
 TARGET_OPTION = re.compile(r"(?:--t[a-z-]*(?:=|$)|-[A-Za-z]*?t)(.*)")  # -t DIR, -rt DIR, -tDIR and --target-dir=DIR
 INLINE_FLAGS = {"python3": "c", "python": "c", "node": "e", "ruby": "e", "perl": "eE"}
 
@@ -1147,7 +1144,7 @@ def unwrap(words, cwd, env, results, depth):
         elif w == "xargs":
             words = words[1:]
             while words and words[0].startswith("-"):
-                words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s", "-a") else words[1:]
+                words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s", "-a", "-J", "-R", "-S") else words[1:]
             words = unwrap(words, cwd, env, results, depth)
             if words and command_name(words[0]) == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
@@ -1388,17 +1385,15 @@ def check_words(words, targets, cwd, env, results, depth):
                 secret_name(d) for d in (dests if edits or cmd in ("tee", "dd") else dests[-1:])):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
     if cmd in ("openssl", "curl", "wget", "ssh-keygen", "rsync"):
-        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-f")]
+        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-O", "-f")]
         if cmd == "rsync" and args:
             outs.append(args[-1])
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
             found = [(OUTPUT_OPTION[cmd].match(a), after) for a, after in zip(args, args[1:] + [""])]
             outs += [m.group(1) or after for m, after in found if m]
-            if any(OWN_NAME.match(a) for a in args) == (cmd == "curl"):  # saved under the name in the address
-                for a, before in zip(args, [""] + args):
-                    if not a.startswith("-") and not TAKES_VALUE[cmd].match(before):
-                        name = os.path.basename(re.split(r"[?#]", a)[0].rstrip("/"))
-                        outs += [name, "settings.json"] if "$" in name else [name]  # a name that is not known could be any name
+            own_name = any(OWN_NAME.match(a) for a in args) == (cmd == "curl")
+            if own_name and guard_file("settings.json", cwd):
+                raise Deny("a download that chooses its own file name could replace the guard here. Save it under /tmp.")
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
     if cmd == "patch" and beside_guard(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):

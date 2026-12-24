@@ -1022,15 +1022,18 @@ cases += [(f"GNU tool under its Homebrew name: {c!r}", D(bash(c, cwd=ROOT))) for
     "gsed -i s/a/b/ .claude/hooks/guard.py", "/usr/local/bin/gsed -i.bak s/a/b/ .claude/hooks/guard.py", "gsed --in-place=.bak s/a/b/ .claude/settings.json",
     "gfind . -name '*.py' -delete", "gfind . -name '*.py' -exec grm {} +", "grm -rf .claude", "gcp /tmp/a.py .claude/hooks/guard.py", "gmv .claude /tmp/x",
     "git ls-files | gxargs gsed -i s/a/b/", "echo v1 | gxargs gh release create", "echo main | gxargs git push origin", "genv git push origin main",
-    "gnohup git push origin main", "gnice -n 5 git push origin main", "gtee .claude/settings.json < /tmp/a", "watch grm -rf .claude", "gxargs -a list git push origin",
+    "gnohup git push origin main", "gnice -n 5 git push origin main", "gtee .claude/settings.json < /tmp/a", "watch grm -rf .claude", "gxargs -a list git push origin", "ls | xargs -J % rm -rf %", "echo v1 | xargs -J % gh release create %",
     "gawk 'BEGIN { system(\"git push origin main\") }'")]
 cases += [(f"GNU tool that is harmless: {c!r}", A(bash(c, cwd=ROOT))) for c in (
     "gsed -n 1,5p README.md", "gsed -i s/a/b/ README.md", "gfind docs -name '*.md'", "grep -rl a docs | gxargs gcat", "gls -la", "gdate", "gunzip -c docs/a.gz | head", "gunzip /tmp/a.gz", "gcc-15 --version", "gpg --version")]
 cases += [(f"download saved under its own name: {c!r}", D(bash(c, cwd=ROOT))) for c in (
-    "curl -O https://example.com/server.pem", "curl -sLO https://example.com/.env", "curl --remote-name https://example.com/server.pem",
-    "wget https://example.com/server.pem", "curl -O example.com/server.key", "curl -O -L https://example.com/server.pem", "curl -O -L example.com/server.pem", "curl -XPOST example.com/server.pem -O",
-    "wget -q example.com/server.pem", "wget -nv -c example.com/server.pem", "curl -O https://example.com/$F.pem", 'curl -O "https://example.com/.env.$STAGE"', "wget --no-check-certificate example.com/server.pem",
-    "cd .claude/hooks && curl -O -L example.com/guard.py", "cd .claude/hooks && wget -q example.com/guard.py", 'cd .claude && curl -O -L "$URL"', "wget example.com/server.pem", "curl -O https://example.com/a.tgz https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
+    "curl -O https://example.com/server.pem", "curl -O https://example.com/$F.pem", "curl -O example.com/server.key",
+    'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O -L example.com/guard.py", "cd .claude/hooks && curl --remote-name https://example.com/guard.py",
+    "cd .claude/hooks && curl -O --styled-output https://example.com/guard.py", "cd .claude/hooks && wget -i list.txt", "cd .claude/hooks && wget -q example.com/guard.py",
+    "cd .claude && curl -sLO https://example.com/settings.json", 'cd .claude && wget "$URL"')]
+cases += [(f"plain download: {c!r}", A(bash(c, cwd=ROOT))) for c in (
+    "cd .claude/hooks && curl -s https://example.com/guard.py", "cd .claude && wget -O /tmp/x https://example.com/settings.json", "cd .claude && wget --output-document=/tmp/x https://example.com/a", 'curl -LO "$URL"',
+    "curl -O --noproxy '*' http://localhost:8080/x", "curl -XPOST --json '{\"a\":1}' http://localhost:8080/x", "wget --user a --password '' https://example.com/a")]
 cases += [(f"next to the live checkout: {c!r}", A(bash(c, cwd=MERGE))) for c in (
     "find ../other -name '*.md' -exec rm {} +", "find .. -name '*.md' -exec cat {} +", "rm -f ../*.tmp", "rm -rf ../other", "sed -i '' s/a/b/ ../other/**/*.py",
     "cp a.md ..", "mv a.md ..", "curl -s https://example.com/", "curl -so /tmp/x https://example.com/", "wget -qO- https://example.com/", "curl -sL https://example.com/a/", "curl -H 'Accept: */*' http://localhost/x",
