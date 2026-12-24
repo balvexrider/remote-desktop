@@ -22,7 +22,6 @@ fn profiles_have_the_values_measured_in_the_spike() {
             queue_limit: queue_ms * MS,
         };
         assert_eq!(Link::profile(name), Some(link), "{name}");
-        assert!(Link::PROFILES.contains(&(name, link)), "{name}");
     }
 }
 

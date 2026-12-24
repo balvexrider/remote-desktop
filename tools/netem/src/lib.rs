@@ -34,8 +34,8 @@
 //!
 //! # Limits
 //!
-//! - There is no jitter, reordering, duplication or corruption, and the bandwidth does not
-//!   change over time. This is about the model. [`relay`] adds some jitter of its own.
+//! - The model has no jitter, reordering, duplication or corruption, and its bandwidth does not
+//!   change over time. [`relay`] adds some jitter of its own.
 //! - Losses are independent of each other. Real links often lose packets in bursts.
 //! - A short run can lose a share of its packets that is far from the setting. Use several seeds
 //!   and report the loss that was counted.

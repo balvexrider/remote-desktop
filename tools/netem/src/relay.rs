@@ -19,16 +19,14 @@ const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// What a [`relay`] has done so far. Other threads may read it while the relay runs.
 ///
-/// Every packet that the relay reads is accepted, lost or dropped at the queue limit. So the
-/// packets sent to a relay are those received from it, plus `lost`, `overflow` and `failed`, plus
-/// those still on the way or abandoned. If some are missing, the operating system dropped them.
+/// The packets sent to a relay are `accepted` plus `lost` plus `overflow`. Any that are missing are
+/// still unread in the buffer of `input`, or the operating system dropped them. An accepted packet
+/// is sent, counted in `failed`, still on the way, or abandoned because the relay was stopped.
 #[derive(Debug, Default)]
 pub struct Counters {
-    /// Packets accepted by the link. Each one is sent, counted in [`Counters::failed`], still on
-    /// the way or abandoned.
+    /// Packets accepted by the link.
     pub accepted: AtomicU64,
-    /// Payload bytes of the packets accepted by the link, without headers. Packets that are still
-    /// on the way, are abandoned or fail to be sent are included.
+    /// Payload bytes of the accepted packets, without headers.
     pub bytes: AtomicU64,
     /// Packets lost at random.
     pub lost: AtomicU64,
@@ -38,8 +36,11 @@ pub struct Counters {
     /// this stays 0.
     pub failed: AtomicU64,
     /// The greatest lateness of a sent packet: how long after its release time it was sent, in
-    /// microseconds. A benchmark should reject a run in which this is too high. Time that a packet
-    /// waits before the relay reads it is not included.
+    /// microseconds. Time that a packet waits before the relay reads it is not included.
+    ///
+    /// Sustained overload shows as hundreds of milliseconds or more, and one stall of the machine
+    /// can give tens. A benchmark should reject a run in which this is too high. It should also
+    /// check that no packets are missing and look at its own delay percentiles.
     pub max_late_micros: AtomicU64,
 }
 
@@ -68,7 +69,8 @@ pub struct Counters {
 /// - Up to 100,000 packets can be on the way. Beyond that the relay stops reading `input` until
 ///   one leaves, and the operating system drops what does not fit in the socket's buffer.
 /// - Packets on the way are held in memory, which is about 160 MB for 100,000 packets of 1200
-///   bytes. When a benchmark measures CPU or memory, run the relay in a separate process.
+///   bytes. Larger packets need more in proportion. When a benchmark measures CPU or memory, run
+///   the relay in a separate process.
 /// - `output` must not be connected, and must be of the same address family as `to`. A packet
 ///   that it cannot send is dropped and counted in [`Counters::failed`].
 /// - Packets are accepted from any sender and leave with the address of `output`. Bind `input` to
