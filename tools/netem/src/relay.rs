@@ -18,8 +18,15 @@ const MAX_IN_FLIGHT: usize = 100_000;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// What a [`relay`] has done so far. Other threads may read it while the relay runs.
+///
+/// Every packet that the relay reads is accepted, lost or dropped at the queue limit. So the
+/// packets sent to a relay are those received from it, plus `lost`, `overflow` and `failed`, plus
+/// those still on the way or abandoned. If some are missing, the operating system dropped them.
 #[derive(Debug, Default)]
 pub struct Counters {
+    /// Packets accepted by the link. Each one is sent, counted in [`Counters::failed`], still on
+    /// the way or abandoned.
+    pub accepted: AtomicU64,
     /// Payload bytes of the packets accepted by the link, without headers. Packets that are still
     /// on the way, are abandoned or fail to be sent are included.
     pub bytes: AtomicU64,
@@ -30,6 +37,10 @@ pub struct Counters {
     /// Packets that the link delivered but the output socket could not send. In a working setup
     /// this stays 0.
     pub failed: AtomicU64,
+    /// The greatest lateness of a sent packet: how long after its release time it was sent, in
+    /// microseconds. A benchmark should reject a run in which this is too high. Time that a packet
+    /// waits before the relay reads it is not included.
+    pub max_late_micros: AtomicU64,
 }
 
 /// Moves packets that arrive on `input` through the shaper, and sends them from `output` to `to`.
@@ -47,13 +58,23 @@ pub struct Counters {
 /// - macOS refuses to send more than 9216 bytes from a socket with the default send buffer. To
 ///   relay larger packets there, raise `SO_SNDBUF` on `output` first, and on the socket the
 ///   packets come from. The standard library has no function for it.
-/// - Packets leave at their release time or later, never earlier. How much later depends on the
-///   operating system's timers and load.
+/// - Packets leave at their release time or later, never earlier. On macOS they leave up to about
+///   0.5 ms late on the `lan` profile and 5 to 10 ms late on the slower ones. This varies from
+///   packet to packet, with rare outliers of tens of milliseconds.
+/// - The packet rate is finite. On a 2019 MacBook Pro (Core i9), packets of 1200 bytes on `lan`
+///   were fine at 50,000 a second and piled up at 140,000. A throttled or busy machine reaches its
+///   limit much earlier. Beyond the limit the delay grows, which
+///   [`Counters::max_late_micros`] shows.
 /// - Up to 100,000 packets can be on the way. Beyond that the relay stops reading `input` until
 ///   one leaves, and the operating system drops what does not fit in the socket's buffer.
+/// - Packets on the way are held in memory, which is about 160 MB for 100,000 packets of 1200
+///   bytes. When a benchmark measures CPU or memory, run the relay in a separate process.
 /// - `output` must not be connected, and must be of the same address family as `to`. A packet
 ///   that it cannot send is dropped and counted in [`Counters::failed`].
-/// - Packets are accepted from any sender.
+/// - Packets are accepted from any sender and leave with the address of `output`. Bind `input` to
+///   loopback, or anyone who can reach it can send to `to`.
+/// - Packets sent while no relay runs wait in the socket's buffer, and the next relay delivers
+///   them. Stopping a relay is therefore not an outage.
 /// - `input` is switched to blocking mode and its read timeout is changed. This also affects its
 ///   clones, so nothing else should receive from it.
 ///
@@ -71,12 +92,11 @@ pub fn relay(
 ) -> io::Result<()> {
     input.set_nonblocking(false)?;
     input.set_read_timeout(Some(STOP_CHECK))?;
-    let (on_the_way, arrivals) = sync_channel(MAX_IN_FLIGHT);
     thread::scope(|scope| {
+        // The sending end is dropped when this closure ends, which ends the other thread too.
+        let (packets_in, packets_out) = sync_channel(MAX_IN_FLIGHT);
         thread::Builder::new()
-            .spawn_scoped(scope, || deliver(arrivals, output, to, counters, stop))?;
-        // Dropped when this closure ends, which ends the other thread too.
-        let on_the_way = on_the_way;
+            .spawn_scoped(scope, || deliver(packets_out, output, to, counters, stop))?;
         let mut buf = vec![0; BUFFER_BYTES];
         while !stop.load(Relaxed) {
             let len = match input.recv_from(&mut buf) {
@@ -95,9 +115,10 @@ pub fn relay(
                     counters.overflow.fetch_add(1, Relaxed);
                 }
                 Decision::Release(release) => {
+                    counters.accepted.fetch_add(1, Relaxed);
                     counters.bytes.fetch_add(u64::from(payload_len), Relaxed);
                     // This fails only once the other thread has stopped, and then so does this one.
-                    let _ = on_the_way.send((release, buf[..len].to_vec()));
+                    let _ = packets_in.send((release, buf[..len].to_vec()));
                 }
             }
         }
@@ -107,24 +128,27 @@ pub fn relay(
 
 /// Sends each packet at its release time. The model never reorders, so they come in order.
 fn deliver(
-    arrivals: Receiver<(Instant, Vec<u8>)>,
+    packets_out: Receiver<(Instant, Vec<u8>)>,
     output: &UdpSocket,
     to: SocketAddr,
     counters: &Counters,
     stop: &AtomicBool,
 ) {
-    for (release, packet) in arrivals {
-        loop {
+    for (release, packet) in packets_out {
+        let late = loop {
             if stop.load(Relaxed) {
                 return;
             }
-            let wait = release.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                break;
+            let now = Instant::now();
+            if now >= release {
+                break now - release;
             }
-            thread::sleep(wait.min(STOP_CHECK));
-        }
-        if output.send_to(&packet, to).is_err() {
+            thread::sleep((release - now).min(STOP_CHECK));
+        };
+        if output.send_to(&packet, to).is_ok() {
+            let micros = u64::try_from(late.as_micros()).unwrap_or(u64::MAX);
+            counters.max_late_micros.fetch_max(micros, Relaxed);
+        } else {
             counters.failed.fetch_add(1, Relaxed);
         }
     }
@@ -160,5 +184,26 @@ mod tests {
         ] {
             assert!(is_temporary(kind), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn the_greatest_lateness_is_kept() {
+        let output = UdpSocket::bind("127.0.0.1:0").expect("bind to loopback");
+        let to = output.local_addr().expect("address");
+        let now = Instant::now();
+        let very_late = now - Duration::from_millis(50);
+        let (packets_in, packets_out) = sync_channel(2);
+        for release in [very_late, now] {
+            packets_in.send((release, vec![0])).expect("send");
+        }
+        drop(packets_in);
+        let counters = Counters::default();
+        deliver(packets_out, &output, to, &counters, &AtomicBool::new(false));
+        let late = counters.max_late_micros.load(Relaxed);
+        let most = very_late.elapsed().as_micros() as u64;
+        assert!(
+            (50_000..=most).contains(&late),
+            "{late} not in 50000..={most}"
+        );
     }
 }

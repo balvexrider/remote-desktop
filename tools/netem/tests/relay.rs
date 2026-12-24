@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,15 +26,6 @@ fn socket() -> UdpSocket {
         .set_read_timeout(Some(PATIENCE))
         .expect("set timeout");
     socket
-}
-
-/// Stops the relay, also when a test fails.
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Relaxed);
-    }
 }
 
 /// A sender, the relay's two sockets and a receiver, all on loopback.
@@ -68,26 +59,26 @@ impl Path {
     ///
     /// Nothing waits for the thread itself, so a relay that never ends fails its test instead of
     /// hanging it.
-    fn start(&self, link: Link) -> (StopOnDrop, Receiver<io::Result<()>>) {
+    fn start(&self, link: Link) -> (Arc<AtomicBool>, Receiver<io::Result<()>>) {
         let input = self.input.try_clone().expect("clone");
         let output = self.output.try_clone().expect("clone");
         let to = self.to;
         let shaper = Shaper::new(link, 1 << 40, Instant::now()).expect("valid link");
         let counters = self.counters.clone();
         let stop = Arc::new(AtomicBool::new(false));
-        let stopper = StopOnDrop(stop.clone());
+        let stop_relay = stop.clone();
         let (done, ended) = mpsc::channel();
         thread::spawn(move || {
-            let _ = done.send(relay(&input, &output, to, shaper, &counters, &stop));
+            let _ = done.send(relay(&input, &output, to, shaper, &counters, &stop_relay));
         });
-        (stopper, ended)
+        (stop, ended)
     }
 
     /// Runs the relay while `test` runs, stops it and returns what the relay returned.
     fn run(&self, link: Link, test: impl FnOnce()) -> io::Result<()> {
-        let (stopper, ended) = self.start(link);
+        let (stop, ended) = self.start(link);
         test();
-        drop(stopper);
+        stop.store(true, Relaxed);
         ended.recv_timeout(PATIENCE).expect("the relay ended")
     }
 
@@ -104,16 +95,18 @@ impl Path {
         assert_eq!(got, Err(ErrorKind::WouldBlock));
     }
 
-    fn counted(&self) -> [u64; 4] {
+    /// Packets accepted, bytes accepted, packets lost, packets over the queue limit, packets that
+    /// could not be sent.
+    fn counted(&self) -> [u64; 5] {
         let c = &self.counters;
-        [&c.bytes, &c.lost, &c.overflow, &c.failed].map(|n| n.load(Relaxed))
+        [&c.accepted, &c.bytes, &c.lost, &c.overflow, &c.failed].map(|n| n.load(Relaxed))
     }
 }
 
-fn wait_for(counter: &AtomicU64, value: u64) {
+fn wait_for(count: impl Fn() -> u64, value: u64) {
     let deadline = Instant::now() + PATIENCE;
-    while counter.load(Relaxed) < value {
-        assert!(Instant::now() < deadline, "counter stayed below {value}");
+    while count() < value {
+        assert!(Instant::now() < deadline, "the count stayed below {value}");
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -137,7 +130,7 @@ fn packets_arrive_unchanged_in_order_and_not_before_the_delay() {
         assert_eq!(path.receive(), packets[2]);
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [8, 0, 0, 0]);
+    assert_eq!(path.counted(), [3, 8, 0, 0, 0]);
 }
 
 /// The largest payload that a socket sends with its default settings. The full IPv4 size is
@@ -157,7 +150,7 @@ fn large_packets_are_not_cut() {
         assert!(path.receive() == packet, "the packet changed on the way");
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [LARGEST_PAYLOAD as u64, 0, 0, 0]);
+    assert_eq!(path.counted(), [1, LARGEST_PAYLOAD as u64, 0, 0, 0]);
 }
 
 /// The output is an IPv4 socket, so it cannot send to an IPv6 address.
@@ -169,10 +162,10 @@ fn packets_that_cannot_be_sent_are_counted() {
         for _ in 0..3 {
             path.sender.send(b"packet").expect("send");
         }
-        wait_for(&path.counters.failed, 3);
+        wait_for(|| path.counters.failed.load(Relaxed), 3);
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [18, 0, 0, 3]);
+    assert_eq!(path.counted(), [3, 18, 0, 0, 3]);
 }
 
 #[test]
@@ -183,11 +176,32 @@ fn lost_packets_are_counted_and_never_arrive() {
         for _ in 0..3 {
             path.sender.send(b"lost").expect("send");
         }
-        wait_for(&path.counters.lost, 3);
+        wait_for(|| path.counters.lost.load(Relaxed), 3);
     })
     .expect("clean stop");
     path.assert_nothing_arrived();
-    assert_eq!(path.counted(), [0, 3, 0, 0]);
+    assert_eq!(path.counted(), [0, 0, 3, 0, 0]);
+}
+
+#[test]
+fn every_packet_is_accounted_for() {
+    let path = Path::new();
+    let link = Link { loss: 0.5, ..FAST };
+    let [accepted, lost] = [&path.counters.accepted, &path.counters.lost];
+    path.run(link, || {
+        for _ in 0..100 {
+            path.sender.send(b"packet").expect("send");
+        }
+        wait_for(|| accepted.load(Relaxed) + lost.load(Relaxed), 100);
+        for _ in 0..accepted.load(Relaxed) {
+            assert_eq!(path.receive(), b"packet");
+        }
+    })
+    .expect("clean stop");
+    path.assert_nothing_arrived();
+    let [accepted, _, lost, overflow, failed] = path.counted();
+    assert!(accepted > 0 && lost > 0, "{accepted} accepted, {lost} lost");
+    assert_eq!([accepted + lost, overflow, failed], [100, 0, 0]);
 }
 
 /// At 1 bit/s the first packet keeps the link busy for minutes, so the others find the queue
@@ -203,11 +217,11 @@ fn overflows_are_counted_and_stopping_abandons_packets_on_the_way() {
         for _ in 0..3 {
             path.sender.send(b"slow").expect("send");
         }
-        wait_for(&path.counters.overflow, 2);
+        wait_for(|| path.counters.overflow.load(Relaxed), 2);
     })
     .expect("clean stop");
     path.assert_nothing_arrived();
-    assert_eq!(path.counted(), [4, 0, 2, 0]);
+    assert_eq!(path.counted(), [1, 4, 0, 2, 0]);
 }
 
 /// Without this the relay would ask an empty socket for packets as fast as it can.
@@ -240,7 +254,7 @@ fn broken_input_ends_the_relay_with_the_error() {
     let mut path = Path::new();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind to loopback");
     path.input = UdpSocket::from(OwnedFd::from(listener));
-    let (_stopper, ended) = path.start(FAST);
+    let (_stop, ended) = path.start(FAST);
     let result = ended
         .recv_timeout(PATIENCE)
         .expect("the relay ended by itself");
