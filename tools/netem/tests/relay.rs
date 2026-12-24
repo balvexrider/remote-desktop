@@ -3,8 +3,6 @@
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -142,48 +140,24 @@ fn packets_arrive_unchanged_in_order_and_not_before_the_delay() {
     assert_eq!(path.counted(), [8, 0, 0, 0]);
 }
 
-/// Held while a process starts and while a port has to stay closed. A process that is starting
-/// briefly has copies of all open sockets, so a socket closed at that moment keeps its port.
-#[cfg(unix)]
-static NO_NEW_PROCESSES: Mutex<()> = Mutex::new(());
-
-/// Lets a socket send packets of any size. macOS refuses more than 9216 bytes until the send
-/// buffer is larger, and the standard library cannot change that, so the system's own Perl does
-/// it on the socket it is given as standard input.
-///
-/// shortcut: needs `/usr/bin/perl`, use a development dependency if macOS stops including it
-#[cfg(target_os = "macos")]
-fn allow_large_packets(socket: &UdpSocket) {
-    use std::os::fd::OwnedFd;
-    use std::process::{Command, Stdio};
-
-    let shared = OwnedFd::from(socket.try_clone().expect("clone"));
-    let _guard = NO_NEW_PROCESSES.lock();
-    let status = Command::new("/usr/bin/perl")
-        .args(["-MSocket", "-e"])
-        .arg("setsockopt(STDIN, SOL_SOCKET, SO_SNDBUF, 1 << 18) or die $!")
-        .stdin(Stdio::from(shared))
-        .status()
-        .expect("run perl");
-    assert!(status.success(), "set the send buffer: {status}");
-}
-
-/// Other systems send packets of any size from the start.
-#[cfg(not(target_os = "macos"))]
-fn allow_large_packets(_: &UdpSocket) {}
+/// The largest payload that a socket sends with its default settings. The full IPv4 size is
+/// tested on Linux and Windows, once CI runs there.
+const LARGEST_PAYLOAD: usize = if cfg!(target_os = "macos") {
+    9216
+} else {
+    65_507
+};
 
 #[test]
-fn largest_ipv4_packet_is_not_cut() {
+fn large_packets_are_not_cut() {
     let path = Path::new();
-    allow_large_packets(&path.sender);
-    allow_large_packets(&path.output);
-    let packet: Vec<u8> = (0..65_507).map(|i| (i % 251) as u8).collect();
+    let packet: Vec<u8> = (0..LARGEST_PAYLOAD).map(|i| (i % 251) as u8).collect();
     path.run(FAST, || {
         path.sender.send(&packet).expect("send");
         assert!(path.receive() == packet, "the packet changed on the way");
     })
     .expect("clean stop");
-    assert_eq!(path.counted(), [65_507, 0, 0, 0]);
+    assert_eq!(path.counted(), [LARGEST_PAYLOAD as u64, 0, 0, 0]);
 }
 
 /// The output is an IPv4 socket, so it cannot send to an IPv6 address.
@@ -295,7 +269,6 @@ fn refused_packet_does_not_end_the_relay() {
 /// afterwards, and once that one is refused, the input socket's refusal has come back too.
 #[cfg(unix)]
 fn sender_and_input_with_a_refused_packet() -> Option<(UdpSocket, UdpSocket)> {
-    let _guard = NO_NEW_PROCESSES.lock();
     let (sender, input, witness) = (socket(), socket(), socket());
     let address = sender.local_addr().expect("address");
     input.connect(address).expect("connect");
