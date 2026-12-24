@@ -13,7 +13,7 @@ The feasibility study recommends route B for a proprietary commercial product, a
 
 ## Decision
 
-Publish the repository on GitHub's free plan, under the project's own account, and protect it with rulesets that nobody can bypass. The owner switches the visibility in the browser after the pre-publication audit of every commit, file and path finds no personal detail.
+Publish the repository on GitHub's free plan, under the project's own account, and protect it with rulesets whose bypass lists are empty. The owner can still turn a ruleset off as admin, and guide section 2.10 sets out when. The owner switches the visibility in the browser after the pre-publication audit of every commit, file and path finds no personal detail.
 
 ## Consequences
 
@@ -23,13 +23,30 @@ Risks the owner accepted (security review finding M4):
 - Modified or rebranded clients are easier to build, for example a client with a weaker consent prompt under a lookalike name. The licence forbids this, but people who build such clients ignore licences.
 - Security fixes made in public commits would show a vulnerability before the release that fixes it.
 
+Consequences added on 24 December 2026, after the architecture and security reviews:
+
+- Everything in the repository is public, not only the source. That includes plans, the threat model, runbooks, infrastructure definitions, issues and review reports.
+- GitHub's terms let other users view a public repository and fork it on GitHub, whatever the licence notice says.
+- Pull requests from forks can start workflows, so they must never reach a self-hosted test machine (step 1.10).
+- GitHub's security advisories offer a private fork, but CI does not run there and merging from the advisory does not enforce branch protection rules.
+
 Mitigations:
 
-- The licence notice keeps the code proprietary. The source is published for reference only, and no licence to use, copy, modify or distribute it is granted.
-- Security fixes for released versions are prepared in the temporary private fork of a GitHub security advisory, not in public branches (guide section 2.10).
+- The licence notice keeps the code proprietary. The source is published for reference only, and the project grants no licence to use, copy, modify or distribute it beyond what GitHub's terms allow. A lawyer reviews the notice (step 2.11).
+- Security fixes for released versions are prepared in the temporary private fork of a GitHub security advisory, then merged through an ordinary pull request just before the release, so that the rulesets and CI apply (guide section 2.10).
+- Unfixed security findings are tracked in draft security advisories, never in public (guide section 2.10).
 - Rulesets in `.github/rulesets/` protect `main`, `release/*` and all tags, with empty bypass lists (guide section 2.10).
 
 Publishing also opens the repository to text from strangers in issues, comments and pull requests. The guide and the agent instructions file cover that boundary (security review finding M3).
+
+## Design review with the owner
+
+Guide stage B requires a `grilling` review of every ADR. It was missed when this ADR was written and took place on 24 December 2026. The repository then held documents, project tooling and an early test, with no forks. The owner decided:
+
+- The repository stays public for now. Before any product core code is published in Phase 3, the owner decides again between staying public and moving to a private repository on a paid plan. That decision is recorded in a new ADR.
+- Security fixes are prepared privately and merged through an ordinary pull request just before the release. The fix is public for a short time before users can update, which the owner accepts so that no protection is skipped.
+- The project accepts no code from outside while the repository is public. Private security reports are welcome.
+- Unfixed security problems are tracked privately.
 
 ## Alternatives considered
 
