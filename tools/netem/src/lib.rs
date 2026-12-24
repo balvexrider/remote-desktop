@@ -1,7 +1,8 @@
 //! An emulator of one direction of a slow or lossy network link, for tests.
 //!
 //! [`Shaper`] decides what happens to each packet. It has no sockets and no clock: the caller
-//! passes the time in, so tests of it are exact and never sleep.
+//! passes the time in, so tests of it are exact and never sleep. [`relay`] runs real UDP packets
+//! through a shaper.
 //!
 //! # The model
 //!
@@ -27,8 +28,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod relay;
+
 use std::fmt;
 use std::time::{Duration, Instant};
+
+pub use relay::{Counters, relay};
 
 /// The settings of one direction of a link. [`Shaper::new`] checks them.
 #[derive(Clone, Copy, Debug, PartialEq)]
