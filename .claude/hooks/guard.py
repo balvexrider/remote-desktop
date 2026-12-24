@@ -191,16 +191,26 @@ def guard_file(path, cwd):
     return full.endswith("/.claude") or os.path.isdir(os.path.join(real, ".claude", "hooks")) or glob_reaches_guard(path, cwd)
 
 
+def above_guard(path, cwd):
+    """True for the checkout whose guard is running, and for every folder above it."""
+    return (os.path.realpath(os.path.dirname(LIVE)) + "/").lower().startswith(resolve(path, cwd).lower().rstrip("/") + "/")
+
+
 def glob_reaches_guard(path, cwd):
     """True when a pattern such as .claude/h* or **/*.py can match a guard file or its folder."""
     parts = re.sub(r"\{[^{}]+\}", "*", resolve(path, cwd)).split("/")
     first = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
     base = "/".join(parts[:first])
-    if first is None or not live_checkout(base):
+    if first is None:
         return False
-    while not os.path.exists(os.path.join(base, ".git")):
-        base = os.path.dirname(base)
-    names = [os.path.join(base, n).lower() for n in (
+    if live_checkout(base):
+        while not os.path.exists(os.path.join(base, ".git")):
+            base = os.path.dirname(base)
+    elif above_guard(base, cwd):
+        base = os.path.realpath(os.path.dirname(LIVE))
+    else:
+        return False
+    names = [base.lower()] + [os.path.join(base, n).lower() for n in (
         ".claude", ".claude/hooks", ".claude/hooks/guard.py", ".claude/settings.json", ".claude/settings.local.json")]
     parts = [part.lower() for part in parts]
     pattern = "/".join(parts)
@@ -261,6 +271,7 @@ class Close(str):
 
 
 SUB = "$__SUB__"  # stands for the output of a substitution
+UNKNOWN_FOLDER = "/$UNRESOLVED"  # starts with / so that it is not joined to the folder the guard runs in
 LIST = "$__LIST__"  # stands for one of many words from a substitution, as in `for f in $(git ls-files)`
 BARE = "\ue000"  # a $ outside quotes: when the variable is empty, the word disappears
 LITERAL = "\ue001"  # a $ the shell leaves alone
@@ -1046,7 +1057,7 @@ EDIT_OPTIONS = {"--fix", "--write", "--in-place", "--inplace"}
 def can_change_files(words, cwd):
     """True for a command that writes, moves or removes files, or edits the files it is given."""
     cmd, args = os.path.basename(words[0]).lower(), words[1:]
-    if cmd in ("perl", "ruby"):
+    if cmd in ("perl", "ruby"):  # -i, -pi or -i.bak, but not -MList::Util
         return any(re.match(r"-[0-9acln-psuwWXx]*i", a) for a in args)
     return (cmd in WRITERS or bool(EDIT_OPTIONS & set(args)) or cmd == "yq" and "-i" in args
             or cmd == "sed" and not review_allows("sed", words, cwd))
@@ -1174,7 +1185,7 @@ def check_words(words, targets, cwd, env, results, depth):
 
     if cmd in ("cd", "pushd"):
         dest = args[0] if args else os.path.expanduser("~")
-        return "/$UNRESOLVED" if "$" in dest else resolve(dest, cwd)
+        return UNKNOWN_FOLDER if "$" in dest else resolve(dest, cwd)
 
     if cmd in SHELLS:
         i = next((k for k, a in enumerate(args) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)), None)
@@ -1192,8 +1203,9 @@ def check_words(words, targets, cwd, env, results, depth):
         if (stdin_flag or not has_script) and not info_only:
             raise Deny(f"`{cmd}` reading commands from standard input or a heredoc cannot be checked. Use `{cmd} -c '...'` or a script file.")
     if cmd == "find":
-        roots = list(itertools.takewhile(lambda w: not w.startswith("-"), args)) or ["."]
-        reaches = any(guard_file(r, cwd) or "$" in r and live_checkout(cwd) for r in roots)
+        starts = itertools.dropwhile(lambda w: w in ("-H", "-L", "-P"), args)
+        roots = list(itertools.takewhile(lambda w: not w.startswith("-"), starts)) or ["."]
+        reaches = any(guard_file(r, cwd) or above_guard(r, cwd) or "$" in r and live_checkout(cwd) for r in roots)
         changes = "-delete" in args
         for k, a in enumerate(args):
             if a in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -1242,7 +1254,7 @@ def check_words(words, targets, cwd, env, results, depth):
             if a in ("-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(args):
                 val = args[i + 1]
                 if a == "-C" or a == "--work-tree":
-                    gcwd = "/$UNRESOLVED" if "$" in val else resolve(val, gcwd)
+                    gcwd = UNKNOWN_FOLDER if "$" in val else resolve(val, gcwd)
                 if a == "--git-dir":
                     gitdir = resolve(val, gcwd)
                     if in_review(val, gcwd):
@@ -1354,23 +1366,23 @@ def check_words(words, targets, cwd, env, results, depth):
             dests = [dest] if dest else []
         for d in dests:
             known = d.partition("$")[0]  # the part before a value that is not known
-            names = [d, known] if ".claude/" in known else [d]
-            if any(guard_file(n, cwd) for n in names):
+            if guard_file(d, cwd) or ".claude/" in known and guard_file(known, cwd) or (edits or cmd == "rm") and above_guard(d, cwd):
                 raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
         if (edits or cmd in ("cp", "mv", "install", "ln", "tee", "dd")) and any(
                 secret_name(d) for d in (dests if edits or cmd in ("tee", "dd") else dests[-1:])):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
     if cmd in ("openssl", "curl", "wget", "ssh-keygen", "rsync"):
-        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-o", "-O", "--output", "-f")]
+        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-f")]
         if cmd == "rsync" and args:
             outs.append(args[-1])
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
             found = [(OUTPUT_OPTION[cmd].match(a), after) for a, after in zip(args, args[1:] + [""])]
             outs += [m.group(1) or after for m, after in found if m]
-            if any(guard_file(os.path.basename(a), cwd) for a in args if "/" in a):  # saved here under its own name
+            urls = [a.rstrip("/") for a in args]
+            if any(guard_file(os.path.basename(u), cwd) for u in urls if "/" in u and "*" not in u):  # saved here under its own name
                 raise Deny("this download could replace the guard. Save it under /tmp.")
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
-            raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
+            raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
     if cmd == "patch" and live_checkout(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
         raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
     inline = inline_code(cmd, args)
@@ -1383,8 +1395,7 @@ def check_words(words, targets, cwd, env, results, depth):
                        "Run the command directly.")
     if cmd == "parallel" and live_checkout(cwd):  # it fills in the file names itself
         words = " ".join(args).split()
-        if any(os.path.basename(w).lower() in WRITERS | SHELLS | {"sed", "perl", "ruby", "yq"}
-               and (w in SHELLS or can_change_files(words[k:], cwd)) for k, w in enumerate(words)):
+        if any(os.path.basename(w).lower() in SHELLS or can_change_files(words[k:], cwd) for k, w in enumerate(words)):
             raise Deny("`parallel` with a command that changes files could reach the live guard. Do this in a step worktree.")
     if cmd in RUNNERS:  # the command may start at any word
         for k, a in enumerate(args):
