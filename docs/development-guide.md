@@ -3,7 +3,7 @@
 Project: remote desktop application (route B, proprietary core)
 Version: 1.6, 24 December 2026
 
-Status: version 1.6 awaits the owner's approval. Version 1.5 is in pull request 2. Version 1.4 was approved on 11 December 2026.
+Status: version 1.6 approved by the owner on 24 December 2026. The small corrections made while merging version 1.5 into it are approved when the owner merges pull request 4.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -231,7 +231,7 @@ Superpowers:
 - The skill settles most open questions itself and carries on. Here it may do that only for choices inside the approved plan, and it records each one in the pull request. Every stop rule in section 4.3 still stops the work.
 - The skill checks each task during stage E and gives that reviewer the builder's report. Here the reviewer gets the task brief, the diff, and the test commands with their output, and never the report. It works in a review worktree like any other reviewer.
 - The task check never counts as a stage H review. R1 takes the place of the skill's final whole-branch review.
-- Treat the skill's Important findings as High. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list.
+- Treat the skill's Important findings as High, and fix every High finding before starting the next task. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list. An unfixed security weakness is tracked privately instead (section 2.10).
 - When finishing a branch, choose the pull request or keep the branch. Never choose the local merge. Never delete uncommitted files without the owner's answer about those files.
 - The optional visual companion loads a logo from the vendor's website, which reveals the version in use. Set `SUPERPOWERS_DISABLE_TELEMETRY=1` before using it.
 
@@ -282,7 +282,7 @@ remote-desktop/
   spikes/          Throwaway spikes, never built into products
   docs/            adr/, specs/, plans/, threat-model/, runbooks/, gates/, guides
   .claude/         agents/, settings.json (hooks)
-  .github/         workflows/, pull request and issue templates, CODEOWNERS
+  .github/         workflows/, pull request and issue templates, CODEOWNERS, rulesets/
 ```
 
 Directories are created when the first step that needs them starts, not in advance.
@@ -406,10 +406,21 @@ Text read by people outside the team (user guides, store text, website, legal dr
 
 Hosting and protection:
 
-- Private GitHub repository. Protected branches and rulesets on private repositories need a paid plan (GitHub Pro or Team). Confirm the plan in step 1.5.
-- `main` is protected: pull request required, required status checks, linear history, signed commits, no force pushes, no deletions, administrators included.
-- `release/*` branches have the same protection as `main`. Tags matching `v*` can only be created by the owner and cannot be moved or deleted.
-- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
+- Public GitHub repository on GitHub's free plan, under the project's own account. A public repository makes rulesets available without a paid plan. ADR 0001 records the decision and the risks the owner accepted.
+- The rulesets are stored in `.github/rulesets/`, and the live rulesets match those files. Their bypass lists are empty, so no push or pull request merge can bypass them, the owner's included. Two exceptions remain. The owner can edit or turn off a ruleset as admin in the browser, and the procedures in this section rely on that. GitHub also documents that merging from a security advisory does not enforce the branch protection rules (see "Versions and releases").
+- Changing a ruleset: the file changes first, through a pull request. After the merge the owner edits the live ruleset in the browser to match, and the lead agent runs the ruleset check below. A ruleset that was deleted is restored by importing its file. Never import a file over a live ruleset, because GitHub would create a second one.
+- Ruleset check: `gh api repos/balvexrider/remote-desktop/rulesets` lists the rulesets, and adding `/<id>` shows one. Both must read `active`, have an empty `bypass_actors` list, and match the files on `main` in target, conditions and rules. The agents' token received the bypass field when this was tested on 24 December 2026, but GitHub documents the field only for users who can edit the ruleset. If it is missing from the answer, the bypass list is not verified and the owner checks it in the browser. The lead agent runs the check before every merge, at every phase gate and after every ruleset switch.
+- Ruleset switch: when a procedure needs a ruleset off, the owner turns off only that ruleset in the browser, makes the one change, and turns it straight back on. The lead agent then runs the ruleset check, and compares `git ls-remote --heads --tags origin` from before and after to confirm that only the intended branch or tag changed. Agents never turn a ruleset off or on.
+- `main` and `release/*` branches are in the branch ruleset: pull request required, squash as the only merge method, linear history, signed commits, no new `release/*` branches, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
+- All tags are in the tag ruleset, which blocks creating, moving and deleting them. Only the owner creates tags, using the release procedure under "Versions and releases".
+- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
+- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read only and without the Administration permission. Through the API, agents therefore cannot merge pull requests, change releases, create tags, bypass push protection, or change settings, rulesets or visibility. Auto-merge stays off. The owner keeps admin access in the browser.
+- Token renewal: before the token expires, the owner creates a new one in the browser with the same repository, permissions and a new expiry date, pastes it into `gh auth login --with-token` in their own terminal, and deletes the old one. The owner never uses the browser login of `gh` on the agents' machine, because it stores a full-access credential that agents could use. The lead agent then repeats the credential checks from step 1.5 (plan criterion 8).
+- Known limit: agents can also use the browser through the browser extension, where the owner is signed in as admin, and the token does not limit what is done there. Agents use the browser only when the owner asks for it in chat, and never open repository settings pages.
+- While the project has no outside contributors, GitHub's interaction limits restrict issues, comments and pull requests to repository collaborators. A limit lasts at most six months, so the owner renews it every six months.
+- The project accepts no code from outside. Pull requests from other accounts are closed without merging. Security reports are welcome through private vulnerability reporting. Accepting outside code needs the owner's decision and a written rights agreement first (section 16).
+- Security findings that are not yet fixed never go into a public issue, pull request, document or commit. They are tracked in a draft GitHub security advisory, which the owner creates. Public records give only a neutral reference until the fix is released. This covers any weakness still open when a step merges, and at any time a weakness in a released version, a live service or the project's accounts. It does not cover findings fixed in the same pull request, or known limits that the owner has accepted and agreed to publish.
+- Removing a secret from history (stop rule 5, section 4.3) needs a force push, which the rulesets block. After the secret is rotated, the owner uses the ruleset switch for the branch ruleset, and also for the tag ruleset if a tag contains the secret, and cleans every affected branch and tag. A force push cannot change the copies GitHub keeps for pull requests (`refs/pull/*`), so the owner also asks GitHub Support to remove those. Support may decline when the secret no longer works. The answer and any copies that remain are then recorded as accepted.
 
 Branches and worktrees:
 
@@ -427,14 +438,22 @@ Commits:
 Pull requests and merging:
 
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
-- Merge method: squash merge, with the pull request title as the commit message.
+- Merge method: squash merge, with the pull request title and description as the commit message.
 - Only the owner merges. Agents never merge. `/ship` and `/steward` are instructed never to merge, and the owner still makes the merge.
+- Before merging, the owner checks that the pull request head is the commit the judge scored. The owner merges in the browser, after checking there that the head commit is the judged one, and reads the final commit message, the pull request title and description, before confirming. The agents' token cannot merge, so `gh pr merge` from the project's terminal is refused. There is no command line merge, because the login it needs would give agents the same access.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
 
 Versions and releases:
 
 - Semantic versioning for apps and the server. The protocol has its own version number, negotiated at session start.
 - Releases are tagged on `main` (`vX.Y.Z`). Hotfixes use a `release/X.Y` branch cut from the tag, then merge back.
+- Release procedure for tags: the owner creates the tag with the ruleset switch on the tag ruleset. The ruleset covers all tags, so every tag is created this way.
+- Hotfix branch procedure: the owner creates `release/X.Y` from the release tag with the ruleset switch on the branch ruleset.
+- Security fixes for released versions are prepared and reviewed in the temporary private fork of a GitHub security advisory, so the fix does not show the vulnerability early:
+  1. CI does not run in the private fork, so the builder runs `just check-all` on every supported platform, and the owner attaches the output to the advisory, because the agents' token cannot. Reviews and the judge run on the fork's head commit. Before work starts, the owner checks who has access to the advisory.
+  2. Items 2, 4 and 6 of the release gate (section 4.5) pass on the judged commit while it is still private. The owner then has the judged commit pushed to a public `fix/` branch and opens an ordinary pull request. The description and the commit messages do not explain the vulnerability. The judge confirms that the content is the same as the judged fork.
+  3. The owner merges when CI is green. The rest of the release gate follows at once, with no item skipped, and the release goes out as soon as it passes. The advisory is published after the release.
+  4. Nobody uses the merge button in the advisory, because it skips the branch protection rules and CI.
 
 ### 2.11 Definitions of Ready and Done
 
@@ -545,7 +564,7 @@ Independence rules for every review:
 
 #### Stage I: Fix
 
-28. Invoke `superpowers:receiving-code-review`. Builders fix every Critical and High finding. Medium findings are fixed or recorded as issues with the owner's agreement. Low findings are optional.
+28. Invoke `superpowers:receiving-code-review`. Builders fix every Critical and High finding. Medium findings are fixed or recorded as issues with the owner's agreement. An unfixed security weakness is tracked privately instead (section 2.10). Low findings are optional.
 29. Re-run stage G. Re-run every review that reported a fixed finding, so the original reviewer confirms the fix.
 
 Stop if a Critical or High finding cannot be fixed within the step. Escalate to the owner.
@@ -561,7 +580,7 @@ Stop on FAIL or NOT VERIFIED. FAIL returns to the stage the judge names. NOT VER
 
 32. Invoke `superpowers:finishing-a-development-branch`.
 33. Mark the pull request ready for review. No content changes are allowed after stage J. Any new commit, including one pushed by `/ship` or made while `/steward` handles comments, returns the step to stage G and needs the judge again. The owner may use `/steward` to watch CI.
-34. CI must pass on the final commit.
+34. CI must pass on the final commit, and the lead agent runs the ruleset check (section 2.10).
 35. The lead agent gives the owner a short decision summary: what changed, evidence, open Medium issues, judge verdict. The owner merges.
 36. Post-merge: `main` CI green, branch and worktrees removed, step issue closed and roadmap updated by `voltagent-biz:project-manager`.
 
@@ -595,7 +614,7 @@ Evidence from activities outside the repository (penetration test reports, drill
 |---|---|---|
 | Critical | Exploitable security flaw, data loss, crash on untrusted input, licence violation, secret exposure | Blocks merge. Work on the step stops until fixed. Owner informed at once. |
 | High | Serious bug, security weakness, broken compatibility, budget breach | Blocks merge. |
-| Medium | Real defect with limited impact, maintainability problem | Fix in the step, or open an issue with owner agreement and a target step. |
+| Medium | Real defect with limited impact, maintainability problem | Fix in the step, or open an issue with owner agreement and a target step. An unfixed security weakness is tracked privately instead (section 2.10). |
 | Low | Minor issue, style | Optional. |
 | Info | Observation (the judge reports this as Note) | None. |
 
@@ -630,7 +649,7 @@ Work on the affected step stops immediately when any of these happens:
 
 When work stops, the lead agent:
 
-1. records the stop in the pull request (what failed, evidence)
+1. records the stop in the pull request (what failed, evidence). If it concerns a live secret or an unreleased security fix, the detail is recorded privately and the pull request says only that work has stopped (section 2.10)
 2. runs `superpowers:systematic-debugging` to find the root cause
 3. proposes the fix or the return point (design, plan or build)
 4. resumes only after the owner agrees, and re-runs every stage from the return point.
@@ -648,7 +667,7 @@ At the end of every phase:
 1. `voltagent-biz:project-manager` confirms every step is merged and lists any open Medium issues.
 2. `improve` runs a read-only audit of the whole codebase. Its findings are triaged by severity. The lead agent also lists the `shortcut:` markers and opens an issue for each one whose limit has been reached.
 3. `security-auditor` reviews the phase as a whole against the threat model.
-4. `architecture-reviewer` checks the phase against all ADRs.
+4. `architecture-reviewer` checks the phase against all ADRs, and the lead agent runs the ruleset check (section 2.10).
 5. `performance-analyst` runs the full benchmark suite and checks both the absolute budgets in section 2.8 and regressions against the last signed-off baseline.
 6. For Phases 3, 5, 7 and 8, the owner runs `/code-review ultra` on `main`.
 7. The lead agent writes `docs/gates/GN.md` with all evidence.
@@ -689,7 +708,7 @@ Create the repository, project agents, hooks, protections, tooling, CI and templ
 ### Prerequisites
 
 - This guide approved by the owner.
-- GitHub account with a plan that supports protected branches on private repositories.
+- The project's own GitHub account on the free plan, with the repository public so that rulesets are available (section 2.10).
 - Access to a Windows machine or virtual machine with an interactive session (needed from Phase 2 for capture tests).
 
 ### Steps
@@ -702,12 +721,12 @@ Steps 1.1 to 1.4 build the process tools themselves, so they run before branch p
 | 1.2 | Write the project `CLAUDE.md`: points to this guide, lists the stop rules, the licence ban, the review order and independence rules, and the rule that agents never merge or weaken gates. | Lead agent | `humanizer` | `development-judge` |
 | 1.3 | Create the eleven project agents in `.claude/agents/` from the template in appendix A. | Lead agent | none | `development-judge` (each definition for clarity, safety and tool limits) |
 | 1.4 | Claude Code hooks: block direct pushes to `main` and force pushes, block writing files that look like secrets or keys, remind the agent to run `just check` before commits, and block `git push`, `git commit` and file-writing commands when the working directory is a review worktree (`.worktrees/review-*`). The step 1.4 commit is pushed before the push hook is switched on. | Lead agent | `update-config` | `security-auditor`, `development-judge` |
-| 1.5 | Repository protection: rulesets for `main`, `release/*` and `v*` tags as in section 2.10, required approvals set to 0 while the owner is the only human, signed commits, CODEOWNERS (owner for everything). Confirm the GitHub plan. | `devops-engineer` | `devops-pro` | `security-auditor` |
+| 1.5 | Repository protection: rulesets for `main`, `release/*` and all tags as in section 2.10, required approvals set to 0 while the owner is the only human, signed commits, CODEOWNERS (owner for everything). | `devops-engineer` | `devops-pro` | `security-auditor` |
 | 1.6 | Root Rust workspace (no crates yet), `rust-toolchain.toml`, pinned nightly for fuzzing and Miri, `justfile` with `check` and `check-all`, formatter and lint configuration, `deny.toml` with the licence policy, `gitleaks` configuration, pre-commit hooks. | `rust-core-engineer` | `superpowers:test-driven-development` (tests that `just check` fails on each planted violation) | Section 3.1 reviews, `ponytail:ponytail-review` |
-| 1.7 | CI on GitHub Actions: `just check-all` on macOS, Windows and Linux runners, Semgrep, CodeQL where supported, `actionlint`, caching, required status checks wired into the rulesets. Nightly workflow for advisories. | `devops-engineer` | `devops-pro` | `security-auditor` (workflow permissions, actions pinned to commit hashes, no secrets in logs or for fork pull requests) |
+| 1.7 | CI on GitHub Actions: `just check-all` on macOS, Windows and Linux runners, Semgrep, CodeQL where supported, `actionlint`, caching, required status checks added to the ruleset file. The owner applies them to the live ruleset (section 2.10) after each check has run once, with GitHub Actions as the expected source. Nightly workflow for advisories. | `devops-engineer` | `devops-pro` | `security-auditor` (workflow permissions, actions pinned to commit hashes, no secrets in logs or for fork pull requests) |
 | 1.8 | Templates: ADR, design spec, step plan (appendix B), gate record, release record, runbook, threat model, evidence record, pull request (appendix C), issue templates. | `voltagent-biz:technical-writer` | `humanizer` | `development-judge` |
-| 1.9 | Roadmap tracking: one GitHub issue per step for all phases (Phases 4 to 10 may start as one issue per step with a short description and are refined at the start of their phase), a project board with phase columns, labels for severity and area. | `voltagent-biz:project-manager` | none | `development-judge` (every step in this guide has an issue) |
-| 1.10 | Test machine inventory: self-hosted runners for capture and end-to-end tests (a Mac with Screen Recording granted, a Windows machine with a logged-in session). Hosted runners cannot grant macOS screen capture permission and may lack a desktop session on Windows. | `devops-engineer` | `devops-pro` | `security-auditor` (runner isolation, no production secrets on runners) |
+| 1.9 | Roadmap tracking: one GitHub issue per step for all phases (Phases 4 to 10 may start as one issue per step with a short description and are refined at the start of their phase), a project board with phase columns, labels for severity and area. The owner creates the board, because the agents' token cannot. Two dated issues cover renewals: the agents' token (expires 12 March 2027) and the interaction limit (expires 12 June 2027). | `voltagent-biz:project-manager` | none | `development-judge` (every step in this guide has an issue) |
+| 1.10 | Test machine inventory: self-hosted runners for capture and end-to-end tests (a Mac with Screen Recording granted, a Windows machine with a logged-in session). Hosted runners cannot grant macOS screen capture permission and may lack a desktop session on Windows. GitHub advises against self-hosted runners on public repositories, so no job that a pull request from a fork can start ever runs on them. The machines are isolated and hold no credentials beyond the runner's own. | `devops-engineer` | `devops-pro` | `security-auditor` (runner isolation, no production secrets on runners) |
 | 1.11 | Move the spike 1 link emulator into `tools/netem` as a small library with its own tests, so later phases share it. | `rust-core-engineer` | `superpowers:test-driven-development` | Section 3.1 reviews |
 
 ### Testing
@@ -785,7 +804,7 @@ Settle every decision the core depends on, with evidence: transport library, har
 | 2.8 | Consumer connect flow and host consent design: how a first-time user starts a session with a one-time code, what the host user sees and approves, warnings against scams, unattended pairing flow. Low-fidelity prototypes. This feeds the protocol (2.9) and host screens (5.11, 6.7). Includes the design system draft (section 1.7). | Lead agent, `voltagent-biz:ux-researcher` | `superpowers:brainstorming`, `ui-ux-pro-max:ui-ux-pro-max`, `mobile-uiux-senior`, `apple-design`, `mattpocock-skills:prototype` | `general-purpose` with `ux-critic`, `security-auditor` (scam resistance) |
 | 2.9 | Protocol and cryptography specification v1: identity keys, pairing, PAKE for one-time codes, DTLS fingerprint binding, session resumption, message schema and versioning, downgrade protection. | Lead agent | `superpowers:brainstorming`, `mattpocock-skills:grilling` | `crypto-reviewer`, `security-auditor` |
 | 2.10 | Performance budgets and benchmark plan revised with spike data (section 2.8 table updated by ADR), with separate budgets for software encoding (used in Phase 3) and hardware encoding (from Phase 5). | `performance-analyst` reports, lead agent writes ADR | none | `architecture-reviewer` |
-| 2.11 | Legal questions list for a lawyer: codec licensing for OpenH264 and OS encoders, terms, privacy, UK GDPR. | `voltagent-biz:legal-advisor` | `legal-risk-assessment`, `humanizer` | none |
+| 2.11 | Legal questions list for a lawyer: codec licensing for OpenH264 and OS encoders, terms, privacy, UK GDPR, and the licence notice of the public repository (ADR 0001). | `voltagent-biz:legal-advisor` | `legal-risk-assessment`, `humanizer` | none |
 
 ### Testing
 
@@ -845,6 +864,7 @@ Build the shared Rust core to production quality, test-first, with a two-peer te
 ### Prerequisites
 
 - G2 passed. Protocol specification and architecture specification approved.
+- The owner has decided whether the repository stays public or becomes private on a paid plan, recorded in an ADR that updates ADR 0001. No product core code is pushed before that.
 
 ### Steps
 
@@ -1375,7 +1395,7 @@ Run the product safely after launch and add features without lowering quality. T
 ### Hotfix procedure
 
 1. The incident runbook decides severity.
-2. Branch `release/X.Y` from the released tag, and a `fix/` branch from it.
+2. The owner creates `release/X.Y` from the released tag (section 2.10, hotfix branch procedure), and work starts on a `fix/` branch from it. A security fix is prepared privately first, as section 2.10 describes.
 3. Standard workflow with the reviews for the area. Stages may run faster but none is skipped. The judge always runs.
 4. Release through the release gate and the staged pipeline. Merge the fix back to `main`.
 

@@ -30,4 +30,4 @@ Agents use Superpowers, Ponytail and UI UX Pro Max in one consistent way that ke
 
 ## Approvals
 
-The owner asked for this work on 24 December 2026. Approval of the result is pending.
+The owner asked for this work and approved the result, guide version 1.6, on 24 December 2026. Three small corrections made after that approval are approved when the owner merges pull request 4: High findings are fixed before the next task, unfixed security weaknesses are tracked privately, and commit messages for a security fix do not explain the vulnerability.
