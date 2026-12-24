@@ -43,6 +43,10 @@ Steps that produce documents or carry out activities follow section 3.2.
 
 The owner approves the design (stage B, when the step needs one) and the plan (stage C) before any code is written.
 
+## Skills
+
+Section 1.7 of the guide says how the installed skills are used together. When instructions differ, follow the owner, this file, the guide, the agent's definition, then the skill. A skill never removes a stage, a review, a test or an approval, and a skill's rules on short replies do not apply to review or judge reports. Do not use `/ponytail-task-to-pr`.
+
 ## Review independence
 
 - The agent that built a change never reviews it, and the lead session never reviews its own work.

@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.5, 24 December 2026
+Version: 1.6, 24 December 2026
 
-Status: version 1.5 approved by the owner on 11 December 2026. The corrections from the step 1.5 reviews (24 December 2026) are approved when the owner merges pull request 2.
+Status: version 1.6 approved by the owner on 24 December 2026. The small corrections made while merging version 1.5 into it are approved when the owner merges pull request 4.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -132,6 +132,8 @@ These roles have no existing agent. They are created in step 1.3 as files in `.c
 
 ### 1.5 Skills catalogue
 
+Section 1.7 says how the Superpowers, Ponytail and UI UX Pro Max skills are used and which rule wins when a skill and this guide differ.
+
 Process skills (how work is done):
 
 | Skill | When it is invoked |
@@ -161,7 +163,7 @@ Review and quality skills:
 | `code-review` | Correctness review of every pull request. Level `high` by default, `xhigh` for security-relevant changes, `max` for cryptography, authentication and privilege code. |
 | `security-review` | Every pull request that touches a security-relevant area (section 3.1, stage H). |
 | `simplify` | Every pull request, for reuse and simplification. It normally applies its fixes, so it runs in the review worktree where writes are blocked, and its suggestions are reported for the builder to apply. |
-| `ponytail:ponytail-review` | Every pull request, for over-engineering. |
+| `ponytail:ponytail-review` | Every pull request, for over-engineering (section 1.7). |
 | `improve` | Read-only audit of the whole codebase at the end of each phase. |
 | `mentor` | Second opinion on high-risk decisions (protocol, privilege model, release strategy). |
 | `devops-pro` | Standard for all infrastructure, CI and deployment work. |
@@ -169,6 +171,7 @@ Review and quality skills:
 | `android-senior` | All Android code and its reviews. |
 | `apple-design` | All macOS and iOS interface work and its reviews. |
 | `mobile-uiux-senior` | Mobile flows, navigation and platform conventions. |
+| `ui-ux-pro-max:ui-ux-pro-max` | Choosing the visual direction in step 2.8, then platform searches while building screens (section 1.7). |
 | `ux-critic` | Scored critique of every user-facing screen before its step is approved. |
 | `senior-frontend` | Any web interface (account console, website). |
 | `humanizer` | All text read outside the chat: documentation for others, store listings, website, in-app text, legal drafts. |
@@ -200,6 +203,64 @@ R = does the work, A = approves, C = consulted (reviews), I = informed.
 | Merge | | | | | A, R |
 | Phase gate | R (prepare) | | C | R | A |
 | Release | R (prepare) | | C | C | A, R |
+
+### 1.7 Using the skills together
+
+Superpowers sets the order of work, Ponytail limits how much is built, and UI UX Pro Max helps choose a visual direction. The evidence behind these rules is in `docs/specs/2026-12-24-skill-usage-research.md`.
+
+When instructions differ, follow them in this order: the owner, `CLAUDE.md`, this guide, the agent's own definition, then the skill. A skill never removes a stage, a review, a test or an approval.
+
+| Stage (section 3.1) | Superpowers | Ponytail | UI UX Pro Max (steps with screens) |
+|---|---|---|---|
+| B Design | `superpowers:brainstorming` | Ask whether each part needs to exist | One design system search, only while no approved design system exists |
+| C Plan | `superpowers:writing-plans` | Record the simplicity ladder answer | List the design system rules the screen uses |
+| E Build | `superpowers:subagent-driven-development` or `superpowers:executing-plans`, with `superpowers:test-driven-development` | Level `full` | Platform searches for the screen being built |
+| H Review | `superpowers:requesting-code-review` | `ponytail:ponytail-review` | Not used. `ux-critic` reviews screens, so the skill that suggested a design does not judge it |
+| K Merge | `superpowers:finishing-a-development-branch` | | |
+
+The other stages use the skills section 3.1 names for them.
+
+Superpowers:
+
+- Save designs in `docs/specs/` and plans in `docs/plans/`, not in the skill's own folders.
+- A small change may have a short plan, and a short design when it needs one. The owner still approves them.
+- A plan records decisions: files, signatures, test names with their assertions, exact values and acceptance criteria. Leave function bodies out unless the algorithm itself is the decision.
+- Use `superpowers:subagent-driven-development` when a plan has several independent tasks, or touches cryptography, authentication, privileges or untrusted input. For other small or tightly linked work, use `superpowers:executing-plans`.
+- Run one builder at a time in a worktree. Give each builder its task brief as a file, with every requirement written down.
+- Name the model for every agent. Clear, mechanical tasks can use a small model. Reviewers use a mid-tier model or better. Design work, `security-auditor`, `crypto-reviewer`, `development-judge`, the `security-review` skill and `code-review` at `xhigh` or `max` use the most capable model available.
+- The skill settles most open questions itself and carries on. Here it may do that only for choices inside the approved plan, and it records each one in the pull request. Every stop rule in section 4.3 still stops the work.
+- The skill checks each task during stage E and gives that reviewer the builder's report. Here the reviewer gets the task brief, the diff, and the test commands with their output, and never the report. It works in a review worktree like any other reviewer.
+- The task check never counts as a stage H review. R1 takes the place of the skill's final whole-branch review.
+- Treat the skill's Important findings as High, and fix every High finding before starting the next task. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list. An unfixed security weakness is tracked privately instead (section 2.10).
+- When finishing a branch, choose the pull request or keep the branch. Never choose the local merge. Never delete uncommitted files without the owner's answer about those files.
+- The optional visual companion loads a logo from the vendor's website, which reveals the version in use. Set `SUPERPOWERS_DISABLE_TELEMETRY=1` before using it.
+
+Ponytail:
+
+- Builders work at level `full`. Level `ultra` is not used, because it reopens requests the owner has already approved.
+- The ruleset reaches every agent through a hook. Its rules on short replies do not apply to reviewers or the judge, who report every finding in the format their definition sets.
+- Its "one small test" is a minimum. Test-first work and the coverage thresholds in section 2.7 still apply.
+- Builders list anything they skipped. If the approved plan asked for it, the task is not finished.
+- Mark a deliberate shortcut with `shortcut: <the limit>, <when to upgrade>`. Never use the skill's name in the marker. Each phase gate lists the markers with `git grep -n 'shortcut:' -- ':!docs'` and opens an issue for each one whose limit has been reached.
+- `ponytail:ponytail-review` never replaces R1 or the security review. Version 4 looks only for excess code. Version 5 also reports bugs, risks and missing tests, and those findings get a severity from section 4.1 like any other.
+- `/ponytail-task-to-pr` is not used. It publishes reviews on GitHub and skips this guide's design, plan approval and judge stages.
+
+UI UX Pro Max:
+
+- In step 2.8 the lead agent generates one design system with `--design-system --persist -p remote-desktop --output-dir <path>`, where the path is the full path of the `docs` folder in its worktree. The result is a draft. The lead agent removes web-only advice such as landing page sections, hover rules and web font imports, and the owner approves the rest with the design.
+- After approval, `docs/design-system/remote-desktop/MASTER.md` is the source for colour, type and spacing. Builders read it before each screen, and a file in `pages/` may override it for one screen. After approval, never run `--persist` again unless the owner asks, because version 2.5.0 overwrites `MASTER.md` without warning. Write page files by hand.
+- Native conventions win over its suggestions: `apple-design` on macOS and iOS, `android-senior` on Android, and `mobile-uiux-senior` for mobile flows.
+- Search for one thing at a time in two to five words, and name the `--domain` or `--stack`. Retry once. If nothing fits, say so and do not present general advice as a match.
+- Check any API it names against the platform's current documentation.
+- Use system fonts by default. Any other font is a dependency under section 2.5, is bundled with the app, and is never downloaded while the app runs.
+
+Adding or updating a skill:
+
+1. Skills are third-party instructions that agents obey, so check them as carefully as a dependency. Read the skill text, hooks and scripts. Record the source, version, licence, what runs automatically and what is sent over the network.
+2. Compare it with the skills in section 1.5. Add it only if it covers something they do not, and state which skill gives way where they overlap.
+3. Compare its defaults with sections 2 to 4 and write down each conflict and the rule that wins.
+4. Update between steps, never during one, after reading the release notes. The owner approves updates, because installed skills affect their other projects.
+5. Record the result in `docs/specs/` and change this section through section 0.4.
 
 ---
 
@@ -256,7 +317,7 @@ Before writing any new code or adding any dependency, the builder stops at the f
 6. Can it be a few lines?
 7. Only then, the minimum new code.
 
-Deliberate shortcuts with a known limit carry a comment naming the limit and the upgrade path. `ponytail:ponytail-review` and `simplify` check this on every pull request.
+Deliberate shortcuts with a known limit carry a comment in the form `shortcut: <the limit>, <when to upgrade>`. `ponytail:ponytail-review` and `simplify` check this on every pull request.
 
 ### 2.5 Dependency and licence policy
 
@@ -329,6 +390,7 @@ A change that makes a budgeted metric more than 10% worse than the stored baseli
 |---|---|---|
 | ADR | `docs/adr/NNNN-title.md` | Every architectural decision or change to a decision |
 | Design spec | `docs/specs/YYYY-MM-DD-topic.md` | Every feature or component designed through brainstorming |
+| Design system | `docs/design-system/remote-desktop/` | Created in step 2.8, updated when an approved design changes it |
 | Step plan | `docs/plans/YYYY-MM-DD-step-N.M-topic.md` | Every step |
 | Threat model | `docs/threat-model/` | Created in Phase 2, updated whenever a trust boundary changes |
 | Gate record | `docs/gates/GN.md` | Every phase gate |
@@ -389,7 +451,7 @@ Versions and releases:
 - Hotfix branch procedure: the owner creates `release/X.Y` from the release tag with the ruleset switch on the branch ruleset.
 - Security fixes for released versions are prepared and reviewed in the temporary private fork of a GitHub security advisory, so the fix does not show the vulnerability early:
   1. CI does not run in the private fork, so the builder runs `just check-all` on every supported platform, and the owner attaches the output to the advisory, because the agents' token cannot. Reviews and the judge run on the fork's head commit. Before work starts, the owner checks who has access to the advisory.
-  2. Items 2, 4 and 6 of the release gate (section 4.5) pass on the judged commit while it is still private. The owner then has the judged commit pushed to a public `fix/` branch and opens an ordinary pull request. The description does not explain the vulnerability. The judge confirms that the content is the same as the judged fork.
+  2. Items 2, 4 and 6 of the release gate (section 4.5) pass on the judged commit while it is still private. The owner then has the judged commit pushed to a public `fix/` branch and opens an ordinary pull request. The description and the commit messages do not explain the vulnerability. The judge confirms that the content is the same as the judged fork.
   3. The owner merges when CI is green. The rest of the release gate follows at once, with no item skipped, and the release goes out as soon as it passes. The advisory is published after the release.
   4. Nobody uses the merge button in the advisory, because it skips the branch protection rules and CI.
 
@@ -451,7 +513,7 @@ Stop if design reviewers report a Critical or High issue that is not resolved in
 
 #### Stage E: Build
 
-15. Invoke `superpowers:subagent-driven-development` (or `superpowers:executing-plans` for small steps the lead agent does itself).
+15. Invoke `superpowers:subagent-driven-development` (or `superpowers:executing-plans` for small steps the lead agent does itself), as section 1.7 sets out.
 16. Each builder agent works under `superpowers:test-driven-development`: write the failing test, see it fail, write the minimum code, see it pass, refactor. Tests that fail during this red step are expected and do not trigger stop rule 1.
 17. Builders apply the simplicity ladder (section 2.4) and the language standards (section 2.3).
 18. Any unexpected failure goes through `superpowers:systematic-debugging` before a fix is attempted.
@@ -603,7 +665,7 @@ Work across the whole project stops when:
 At the end of every phase:
 
 1. `voltagent-biz:project-manager` confirms every step is merged and lists any open Medium issues.
-2. `improve` runs a read-only audit of the whole codebase. Its findings are triaged by severity.
+2. `improve` runs a read-only audit of the whole codebase. Its findings are triaged by severity. The lead agent also lists the `shortcut:` markers and opens an issue for each one whose limit has been reached.
 3. `security-auditor` reviews the phase as a whole against the threat model.
 4. `architecture-reviewer` checks the phase against all ADRs, and the lead agent runs the ruleset check (section 2.10).
 5. `performance-analyst` runs the full benchmark suite and checks both the absolute budgets in section 2.8 and regressions against the last signed-off baseline.
@@ -739,7 +801,7 @@ Settle every decision the core depends on, with evidence: transport library, har
 | 2.5 | Platform and policy research: Apple Persistent Content Capture entitlement request submitted, macOS 26 permission behaviour, Google Play accessibility declaration rules (for later), code signing route for a UK company. | Lead agent | `mattpocock-skills:research` | `voltagent-biz:legal-advisor`, `development-judge` |
 | 2.6 | Architecture specification: crates and their dependency direction, FFI boundary, platform port interfaces (capture, encoder, input, key store), process model per platform. ADRs for each decision. | Lead agent with `Plan` | `superpowers:brainstorming`, `mattpocock-skills:codebase-design`, `mattpocock-skills:domain-modeling` | `architecture-reviewer`, `mentor` |
 | 2.7 | Threat model v1: assets, actors (including a compromised server and tech support scammers), trust boundaries, STRIDE analysis per boundary, mitigations mapped to steps. | `security-auditor` drafts, lead agent edits | `superpowers:brainstorming` | `crypto-reviewer`, `mentor` |
-| 2.8 | Consumer connect flow and host consent design: how a first-time user starts a session with a one-time code, what the host user sees and approves, warnings against scams, unattended pairing flow. Low-fidelity prototypes. This feeds the protocol (2.9) and host screens (5.11, 6.7). | Lead agent, `voltagent-biz:ux-researcher` | `superpowers:brainstorming`, `mobile-uiux-senior`, `apple-design`, `mattpocock-skills:prototype` | `general-purpose` with `ux-critic`, `security-auditor` (scam resistance) |
+| 2.8 | Consumer connect flow and host consent design: how a first-time user starts a session with a one-time code, what the host user sees and approves, warnings against scams, unattended pairing flow. Low-fidelity prototypes. This feeds the protocol (2.9) and host screens (5.11, 6.7). Includes the design system draft (section 1.7). | Lead agent, `voltagent-biz:ux-researcher` | `superpowers:brainstorming`, `ui-ux-pro-max:ui-ux-pro-max`, `mobile-uiux-senior`, `apple-design`, `mattpocock-skills:prototype` | `general-purpose` with `ux-critic`, `security-auditor` (scam resistance) |
 | 2.9 | Protocol and cryptography specification v1: identity keys, pairing, PAKE for one-time codes, DTLS fingerprint binding, session resumption, message schema and versioning, downgrade protection. | Lead agent | `superpowers:brainstorming`, `mattpocock-skills:grilling` | `crypto-reviewer`, `security-auditor` |
 | 2.10 | Performance budgets and benchmark plan revised with spike data (section 2.8 table updated by ADR), with separate budgets for software encoding (used in Phase 3) and hardware encoding (from Phase 5). | `performance-analyst` reports, lead agent writes ADR | none | `architecture-reviewer` |
 | 2.11 | Legal questions list for a lawyer: codec licensing for OpenH264 and OS encoders, terms, privacy, UK GDPR, and the licence notice of the public repository (ADR 0001). | `voltagent-biz:legal-advisor` | `legal-risk-assessment`, `humanizer` | none |
@@ -1385,7 +1447,7 @@ tools: <Builders: Read, Write, Edit, Grep, Glob, Bash, Skill. Reviewers: Read, G
 
 You are <role> for the remote desktop project.
 
-Before starting, read docs/development-guide.md sections 2 and 3, and the ADRs and specs
+Before starting, read docs/development-guide.md sections 1.7, 2 and 3, and the ADRs and specs
 named in your task.
 
 Responsibilities:
