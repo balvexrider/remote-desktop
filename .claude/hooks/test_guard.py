@@ -1012,20 +1012,32 @@ cases += [(f"stored login {c!r}", D(bash(c))) for c in (
 # A command that starts above the running guard's checkout.
 cases += [(f"from above the live guard: {c!r}", D(bash(c, cwd=MERGE))) for c in (
     "find .. -name '*.md' -exec sed -i '' s/a/b/ {} +", "find -L . -name '*.md' -delete", "find -L -name '*.md' -delete", "cd docs && find -E .. -regex '.*py' -delete", "cd docs && find -LE .. -delete",
-    "cd docs && find -- .. -delete", "cd docs && find -f .. -- -delete", "cd docs && find -O3 .. -delete", "find ../ -name '*.pyc' -delete", f"find {os.path.dirname(MERGE)} -name '*.md' -exec rm {{}} +",
+    "cd docs && find -- .. -delete", "cd docs && find -f .. -- -delete", "cd docs && find -O3 .. -delete", "cd docs && find -f . -f .. -- -delete", "cd docs && find -D tree .. -delete",
+    "rm -rf /*", "cd / && rm -rf *", f"rm -rf /{os.path.realpath(MERGE).split('/')[1][:3]}*", "find ../ -name '*.pyc' -delete", f"find {os.path.dirname(MERGE)} -name '*.md' -exec rm {{}} +",
     "sed -i '' s/a/b/ ../**/*.py", "rm -rf ..", "rm -rf ../*", "rm -rf ../m*", "rm -rf ../../*", f"rm -rf ../../{os.path.basename(os.path.dirname(MERGE))[:4]}*", "prettier --write ..", f"cd / && rm -rf {os.path.dirname(MERGE)}",
     f"rm -rf {os.path.dirname(MERGE).upper()}", "cd .. && grep -rl a . | xargs sed -i '' s/a/b/", "cd .. && find . -name '*.py' -print0 | xargs -0 rm",
     "cd .. && sed -i '' s/a/b/ $(grep -rl a .)", "cd .. && rm $(grep -rl a .)", "cd .. && for f in $(grep -rl a .); do rm $f; done",
     "cd .. && find . -name '*.o' | parallel rm", "cd .. && find $(cat dirs) -name '*.o' -delete", "cd .. && patch -p0 < /tmp/a.diff")]
+cases += [(f"GNU tool under its Homebrew name: {c!r}", D(bash(c, cwd=ROOT))) for c in (
+    "gsed -i s/a/b/ .claude/hooks/guard.py", "/usr/local/bin/gsed -i.bak s/a/b/ .claude/hooks/guard.py", "gsed --in-place=.bak s/a/b/ .claude/settings.json",
+    "gfind . -name '*.py' -delete", "gfind . -name '*.py' -exec grm {} +", "grm -rf .claude", "gcp /tmp/a.py .claude/hooks/guard.py", "gmv .claude /tmp/x",
+    "git ls-files | gxargs gsed -i s/a/b/", "echo v1 | gxargs gh release create", "echo main | gxargs git push origin", "genv git push origin main",
+    "gnohup git push origin main", "gnice -n 5 git push origin main", "gtee .claude/settings.json < /tmp/a",
+    "gawk 'BEGIN { system(\"git push origin main\") }'")]
+cases += [(f"GNU tool that is harmless: {c!r}", A(bash(c, cwd=ROOT))) for c in (
+    "gsed -n 1,5p README.md", "gsed -i s/a/b/ README.md", "gfind docs -name '*.md'", "grep -rl a docs | gxargs gcat", "gls -la", "gdate", "gcc-15 --version", "gpg --version")]
 cases += [(f"download saved under its own name: {c!r}", D(bash(c, cwd=ROOT))) for c in (
     "curl -O https://example.com/server.pem", "curl -sLO https://example.com/.env", "curl --remote-name https://example.com/server.pem",
-    "wget https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
+    "wget https://example.com/server.pem", "curl -O example.com/server.key", "curl -O -L https://example.com/server.pem", 'cd .claude && curl -O -L "$URL"', "wget example.com/server.pem", "curl -O https://example.com/a.tgz https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
 cases += [(f"next to the live checkout: {c!r}", A(bash(c, cwd=MERGE))) for c in (
     "find ../other -name '*.md' -exec rm {} +", "find .. -name '*.md' -exec cat {} +", "rm -f ../*.tmp", "rm -rf ../other", "sed -i '' s/a/b/ ../other/**/*.py",
     "cp a.md ..", "mv a.md ..", "curl -s https://example.com/", "curl -so /tmp/x https://example.com/", "wget -qO- https://example.com/", "curl -sL https://example.com/a/", "curl -H 'Accept: */*' http://localhost/x",
     "curl -L https://example.com/a/ -o /tmp/x", "find -L docs -name '*.tmp' -delete", "find -E docs -regex '.*tmp' -delete",
     "curl -s https://example.com/server.pem", "wget -qO- https://example.com/server.pem", 'curl -O "$URL"', "curl -LO https://example.com/a.tar.gz",
-    "cd ../other && grep -rl a . | xargs sed -i '' s/a/b/", "cd ../other && find . -name '*.o' | parallel rm", "cd .. && grep -rl a . | xargs cat")]
+    "cd ../other && grep -rl a . | xargs sed -i '' s/a/b/", "cd ../other && find . -name '*.o' | parallel rm", "cd .. && grep -rl a . | xargs cat",
+    "curl -XPOST --cacert certs/ca.pem https://localhost:8443/pair", "curl -XPOST --cert certs/c.pem --key certs/c.key https://localhost:8443/a",
+    "curl --cacert certs/ca.pem -O https://example.com/a.tgz", "wget --ca-certificate=certs/ca.pem https://localhost:8443/a.tgz", "rm -rf /tmp/*",
+    "wget --output-document=/tmp/x https://example.com/server.pem", "curl -O https://example.com/a.tgz -H 'Accept: */*'")]
 cases += [("review worktree in capitals", D(bash("echo x > .WORKTREES/review-x/a.md", cwd=ROOT)))]
 
 # Fail closed: bad input denies through main().

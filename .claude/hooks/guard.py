@@ -143,13 +143,13 @@ WRAPPER_VALUE_OPTS = {  # commands and zsh keywords that run another command, an
     "time": {"-o", "-f"},
     "sudo": {"-u", "-g", "-h", "-C", "-D", "-p", "-r", "-t", "-U", "-T"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
-    "gtimeout": {"-s", "--signal", "-k", "--kill-after"},
     "nice": {"-n"},
     "stdbuf": {"-i", "-o", "-e"},
     "caffeinate": {"-t", "-w"},
     "xcrun": {"--sdk", "--toolchain"},
     "arch": {"-arch", "-e", "-d"},
 }
+GNU_TOOLS = WRITERS | set(WRAPPER_VALUE_OPTS) | {"sed", "find", "xargs", "env", "awk"}
 RUNNERS = {"watch", "flock", "ssh", "tmux", "launchctl", "osascript", "parallel"}  # take a command in forms of their own
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf", "print",
@@ -205,7 +205,7 @@ def glob_reaches_guard(path, cwd):
     """True when a pattern such as .claude/h* or **/*.py can match a guard file or its folder."""
     parts = re.sub(r"\{[^{}]+\}", "*", resolve(path, cwd)).split("/")
     first = next((i for i, part in enumerate(parts) if re.search(r"[*?\[]", part)), None)
-    base = "/".join(parts[:first])
+    base = "/".join(parts[:first]) or "/"
     if first is None:
         return False
     if live_checkout(base):
@@ -871,6 +871,7 @@ def http_reads(args):
 
 OUTPUT_OPTION = {"curl": re.compile(r"(?:--output(?:-dir)?=?|-[a-zA-Z0-9#]*?o)(.*)"),
                  "wget": re.compile(r"(?:--output-document=?|--directory-prefix=?|-[a-zA-Z0-9]*?[OP])(.*)")}
+OWN_NAME = re.compile(r"--remote-n|--output-doc|-[a-zA-Z0-9#]*O")  # curl saves under the name in the address with -O, wget without it
 TARGET_OPTION = re.compile(r"(?:--t[a-z-]*(?:=|$)|-[A-Za-z]*?t)(.*)")  # -t DIR, -rt DIR, -tDIR and --target-dir=DIR
 INLINE_FLAGS = {"python3": "c", "python": "c", "node": "e", "ruby": "e", "perl": "eE"}
 
@@ -1060,9 +1061,15 @@ def take_assignments(words, env):
 EDIT_OPTIONS = {"--fix", "--write", "--in-place", "--inplace"}
 
 
+def command_name(word):
+    """The command a word runs. Homebrew installs the GNU tools with a g in front, such as gsed."""
+    name = os.path.basename(word).lower()  # this file system ignores case, so GH runs gh
+    return name[1:] if name[:1] == "g" and name[1:] in GNU_TOOLS else name
+
+
 def can_change_files(words, cwd):
     """True for a command that writes, moves or removes files, or edits the files it is given."""
-    cmd, args = os.path.basename(words[0]).lower(), words[1:]
+    cmd, args = command_name(words[0]), words[1:]
     if cmd in ("perl", "ruby"):  # -i, -pi or -i.bak, but not -MList::Util
         return any(re.match(r"-[0-9acln-psuwWXx]*i", a) for a in args)
     return (cmd in WRITERS or bool(EDIT_OPTIONS & set(args)) or cmd == "yq" and "-i" in args
@@ -1104,7 +1111,7 @@ def unwrap(words, cwd, env, results, depth):
     """Strip shell keywords and commands that run another command, with their options,
     so the command that really runs is the one checked."""
     while words:
-        w = os.path.basename(words[0]).lower()
+        w = command_name(words[0])
         if w == "function":
             words = words[words.index("{") + 1:] if "{" in words else words[2:]
         elif w in KEYWORDS or w == "export":
@@ -1139,16 +1146,16 @@ def unwrap(words, cwd, env, results, depth):
             while words and words[0].startswith("-"):
                 words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s") else words[1:]
             words = unwrap(words, cwd, env, results, depth)
-            if words and os.path.basename(words[0]).lower() == "git" and "push" in words:
+            if words and command_name(words[0]) == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
-            if words and os.path.basename(words[0]).lower() == "gh" and {"api", "comment"} & set(words[1:3]):
+            if words and command_name(words[0]) == "gh" and {"api", "comment"} & set(words[1:3]):
                 raise Deny("`xargs` adds options to this `gh` call, so it cannot be checked. Write each call out.")
-            fixed = {"git": 1, "gh": 2}.get(os.path.basename(words[0]).lower(), 0) if words else 0
+            fixed = {"git": 1, "gh": 2}.get(command_name(words[0]), 0) if words else 0
             if fixed and (len(words) <= fixed or any(w.startswith("-") for w in words[1:fixed + 1])):
                 raise Deny("`xargs` would choose the subcommand, so it cannot be checked. Write the subcommand out.")
             if words and beside_guard(cwd) and can_change_files(words, cwd):
                 raise Deny("`xargs` with a command that changes files could reach the live guard. Do this in a step worktree.")
-            if words and os.path.basename(words[0]).lower() in SHELLS | {"eval"}:
+            if words and command_name(words[0]) in SHELLS | {"eval"}:
                 raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
         else:
             break
@@ -1178,7 +1185,7 @@ def check_words(words, targets, cwd, env, results, depth):
     if not words:
         return cwd
 
-    cmd = os.path.basename(words[0]).lower()  # this file system ignores case, so GH runs gh
+    cmd = command_name(words[0])
     args = words[1:]
     if "$" in words[0]:
         raise Deny(f"the command `{words[0]}` is given by a variable or substitution and cannot be checked. Write it out.")
@@ -1209,8 +1216,8 @@ def check_words(words, targets, cwd, env, results, depth):
         if (stdin_flag or not has_script) and not info_only:
             raise Deny(f"`{cmd}` reading commands from standard input or a heredoc cannot be checked. Use `{cmd} -c '...'` or a script file.")
     if cmd == "find":
-        starts = itertools.dropwhile(lambda w: re.fullmatch(r"-[EHLPXdfsx]+|-O\d|--", w), args)  # options before the folders
-        roots = list(itertools.takewhile(lambda w: not w.startswith("-"), starts)) or ["."]
+        leading = itertools.takewhile(lambda w: not w.startswith("-") or re.fullmatch(r"-[DEHLPXdfsx]+|-O\d|--", w), args)
+        roots = [w for w in leading if not w.startswith("-")] or ["."]  # options can stand before and between the folders
         reaches = any(guard_file(r, cwd) or above_guard(r, cwd) or "$" in r and beside_guard(cwd) for r in roots)
         changes = "-delete" in args
         for k, a in enumerate(args):
@@ -1219,7 +1226,7 @@ def check_words(words, targets, cwd, env, results, depth):
                 if inner:
                     check_words(inner, [], cwd, dict(env), results, depth + 1)
                     real = unwrap(inner, cwd, dict(env), [], depth)
-                    changes = changes or bool(real) and (os.path.basename(real[0]).lower() in SHELLS or can_change_files(real, cwd))
+                    changes = changes or bool(real) and (command_name(real[0]) in SHELLS or can_change_files(real, cwd))
         if changes and reaches:
             raise Deny("`find` with a command that changes files could reach the live guard. Do this in a step worktree.")
     if cmd in SETS_VARIABLES and not Changed.plain:
@@ -1384,17 +1391,16 @@ def check_words(words, targets, cwd, env, results, depth):
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
             found = [(OUTPUT_OPTION[cmd].match(a), after) for a, after in zip(args, args[1:] + [""])]
             outs += [m.group(1) or after for m, after in found if m]
-            own_name = not any(re.match(r"--output-d|-[a-zA-Z0-9]*O", a) for a in args) if cmd == "wget" else any(
-                re.match(r"--remote-n|-[a-zA-Z0-9#]*O", a) for a in args)
-            saved = [os.path.basename(re.split(r"[?#]", a)[0].rstrip("/")) for a in args if "/" in a or own_name and "$" in a]
-            saved = [name for name in saved if name not in ("", "*")]  # * comes from a header such as Accept: */*
-            outs += saved if own_name else []
-            if any(guard_file("settings.json" if own_name and "$" in name else name, cwd) for name in saved):
-                raise Deny("this download could replace the guard. Save it under /tmp.")
+            if any(OWN_NAME.match(a) for a in args) == (cmd == "curl"):  # saved under the name in the address
+                for a, before in zip(args, [""] + args):
+                    name = os.path.basename(re.split(r"[?#]", a)[0].rstrip("/"))
+                    address = "://" in a or "$" in name or not a.startswith("-") and (not before.startswith("-") or OWN_NAME.match(before))
+                    if address:
+                        outs.append("settings.json" if "$" in name else name)  # a name that is not known could be any name
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
     if cmd == "patch" and beside_guard(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
-        raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
+        raise Deny("`patch` can change the live guard from here. Apply patches in a step worktree.")
     inline = inline_code(cmd, args)
     if inline or cmd == "awk":
         code = awk_code(args) if cmd == "awk" else " ".join(args)
@@ -1405,13 +1411,13 @@ def check_words(words, targets, cwd, env, results, depth):
                        "Run the command directly.")
     if cmd == "parallel" and beside_guard(cwd):  # it fills in the file names itself
         words = " ".join(args).split()
-        if any(os.path.basename(w).lower() in SHELLS or can_change_files(words[k:], cwd) for k, w in enumerate(words)):
+        if any(command_name(w) in SHELLS or can_change_files(words[k:], cwd) for k, w in enumerate(words)):
             raise Deny("`parallel` with a command that changes files could reach the live guard. Do this in a step worktree.")
     if cmd in RUNNERS:  # the command may start at any word
         for k, a in enumerate(args):
             if cmd in ("watch", "flock", "parallel", "tmux") and re.search(r"[^\w./:=@%+,-]", a):  # they give such text to a shell
                 check_command(" ".join(args[k:]), cwd, dict(env), results, depth + 1)
-            if os.path.basename(a).lower() in WRITERS | SHELLS | {"git", "gh", "sed"} and cmd != "ssh":
+            if command_name(a) in WRITERS | SHELLS | {"git", "gh", "sed"} and cmd != "ssh":
                 check_words(args[k:], [], cwd, dict(env), results, depth + 1)
     if cmd in RUNNERS and inline_git_or_gh(" ".join(args)):
         raise Deny(f"`{cmd}` with git push, or gh api, merge, review or release, cannot be checked. Run the command directly.")
