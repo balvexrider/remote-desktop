@@ -5,14 +5,14 @@ A guide change under section 0.4 that also changes the guard hook, so it follows
 ## Goal and acceptance criteria
 
 1. ADR 0002 records the decision, its limits and its risks.
-2. The guard allows exactly the merge command in ADR 0002, only from the lead session, and only when no safety file changes. Every other merge, approval and release command stays refused. Each rule has a test that fails without it.
+2. The guard allows exactly the merge command in ADR 0002, under the conditions listed there. Every other merge, approval and release command is refused. Each rule has a test that fails without it.
 3. Guide section 0.5 lists what stays with the owner, and no other part of the guide, the agent instructions file or the agent definitions contradicts it.
-4. No review, test, budget or stop rule is removed.
+4. No review, test, budget or stop rule is removed. Stop rule 2 changes only as ADR 0002 says.
 5. The guide puts step 1.11 before step 1.6, allows GPL tools that are only run during development, and fixes the two wording gaps the judge found in pull request 4.
 
 ## Simplicity ladder
 
-The guard already parses commands and runs `git`. The change adds one function and one pattern to it, with no new file or dependency.
+The guard already parses commands and runs `git`. The change stays in that file and adds no dependency. Comparing the whole merge command with one exact text is simpler and safer than checking its parts, and a short list of allowed `gh` commands replaces a growing list of banned ones.
 
 ## Tasks in order
 
@@ -32,4 +32,4 @@ The guard already parses commands and runs `git`. The change adds one function a
 
 ## Approvals
 
-The owner chose this level of autonomy, the order of steps 1.11 and 1.6, and the rule for GPL tools on 24 December 2026. The owner approves the result by merging the pull request.
+The owner chose this level of autonomy, the order of steps 1.11 and 1.6, the rule for GPL tools and the change to stop rule 2 on 24 December 2026. The first correctness review stopped the work, and the owner agreed the same day that it could continue. The owner approves the result by merging the pull request.

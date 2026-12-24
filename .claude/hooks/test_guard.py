@@ -59,15 +59,19 @@ subprocess.run(["git", "-C", ROOT, "update-ref", "refs/remotes/origin/main", UPS
 
 
 
-def branch_with(branch, *paths, move=None):
-    """A commit on a new branch from main in ROOT that writes `paths`, or renames `move`. Returns its hash."""
-    g = ["git", "-C", ROOT, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-    subprocess.run(g + ["checkout", "-q", "-b", branch, "main"], check=True)
+MERGE = repo("merge", "main")
+
+
+def commit_files(branch, *paths, move=None, base="main", text=None):
+    """A commit in MERGE that writes `paths`, or renames `move`, on a new branch from `base`. Returns its hash."""
+    g = ["git", "-C", MERGE, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    if branch != "main":
+        subprocess.run(g + ["checkout", "-q", "-b", branch, base], check=True)
     for path in paths:
-        full = os.path.join(ROOT, path)
+        full = os.path.join(MERGE, path)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w") as f:
-            f.write(branch)
+            f.write(text or branch)
         subprocess.run(g + ["add", "-f", path], check=True)
     if move:
         subprocess.run(g + ["mv", *move], check=True)
@@ -77,17 +81,22 @@ def branch_with(branch, *paths, move=None):
     return sha
 
 
-M_DOCS = branch_with("m-docs", "docs/guide.md", "core/src/lib.rs")
-M_EMPTY = branch_with("m-empty")
-M_HOOK = branch_with("m-hook", "docs/other.md", ".claude/hooks/extra.py")
-M_SETTINGS = branch_with("m-settings", ".claude/settings.json")
-M_RULESET = branch_with("m-ruleset", ".github/rulesets/main.json")
-M_OWNERS = branch_with("m-owners", ".github/CODEOWNERS")
-M_RULES = branch_with("m-rules", "CLAUDE.md")
-M_NESTED = branch_with("m-nested", "core/CLAUDE.md")
-M_CASE = branch_with("m-case", ".github/RULESETS/main.json")
-M_RENAME = branch_with("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
-M_AGENT = branch_with("m-agent", ".claude/agents/builder.md")
+M_OLD = commit_files("main", ".claude/hooks/guard.py", ".claude/settings.json", "docs/a.md", text="old")
+M_MAIN = commit_files("main", ".claude/hooks/guard.py", text="new")
+subprocess.run(["git", "-C", MERGE, "update-ref", "refs/remotes/origin/main", M_OLD], check=True)  # not fetched for a while
+M_DOCS = commit_files("m-docs", "docs/guide.md", "core/src/lib.rs")
+M_BEHIND = commit_files("m-behind", "docs/c.md", base=M_OLD)
+M_AGENT = commit_files("m-agent", ".claude/agents/builder.md")
+M_EMPTY = commit_files("m-empty")
+LOCKED = {name: commit_files("l-" + str(i), "docs/x.md", name) for i, name in enumerate((
+    ".claude/hooks/extra.py", ".claude/hooks/caf\u00e9.py", ".claude/settings.json", ".claude/settings.local.json",
+    ".claude/rules/x.md", ".claude/skills/x/SKILL.md", ".claude/commands/x.md", "core/.claude/settings.json",
+    ".github/rulesets/main.json", ".github/RULESETS/main.json", ".github/CODEOWNERS", "docs/CODEOWNERS",
+    "CLAUDE.md", "core/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"))}
+M_RENAME = commit_files("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
+M_ROLLBACK = commit_files("m-rollback", ".claude/hooks/guard.py", "docs/b.md", text="old")
+os.makedirs(os.path.join(MERGE, ".worktrees", "review-x"))
+guard.LIVE = os.path.join(MERGE, ".claude")
 
 # A checkout whose previous branch (@{-1}) has a weaker guard.
 SWITCHED = repo("switched", "main")
@@ -126,9 +135,51 @@ def bash(cmd, cwd=ON_FEAT, **extra):
     return guard.decide({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd, **extra})
 
 
-def merge(sha, before="", after="", cwd=ROOT, email=guard.MERGE_EMAIL, **extra):
-    """The one merge command the lead may run, with optional text around it."""
-    return bash(f"{before}gh pr merge 7 --squash --match-head-commit {sha} --author-email {email}{after}", cwd, **extra)
+def merge(sha, before="", after="", cwd=MERGE, email=guard.MERGE_EMAIL, main=M_MAIN, pr=None, environ=None, **extra):
+    """The one merge command the lead may run, with optional text around it and changes to what GitHub answers."""
+    answer = {"state": "OPEN", "isDraft": False, "isCrossRepository": False,
+              "baseRefName": "main", "headRefOid": sha, "body": f"## Judge verdict\nPASS, at {sha[:7]}. Report below.\n", **(pr or {})}
+    guard.ask_github = lambda number: (main, answer)
+    os.environ.update(environ or {})
+    try:
+        return bash(f"{before}gh pr merge 7 --squash --match-head-commit {sha} --author-email {email}{after}", cwd, **extra)
+    finally:
+        for k in environ or {}:
+            del os.environ[k]
+
+
+def moved_ref(ref, call):
+    """The result of `call` while `ref` exists in MERGE and points at the rollback commit."""
+    subprocess.run(["git", "-C", MERGE, "update-ref", ref, M_ROLLBACK], check=True)
+    try:
+        return call()
+    finally:
+        subprocess.run(["git", "-C", MERGE, "update-ref", "-d", ref], check=True)
+
+
+def edited(path, call):
+    """The result of `call` while a live guard file in MERGE differs from main."""
+    full = os.path.join(MERGE, path)
+    old = open(full).read()
+    with open(full, "w") as f:
+        f.write("changed")
+    try:
+        return call()
+    finally:
+        with open(full, "w") as f:
+            f.write(old)
+
+
+def relative(call):
+    """The result of `call` while git shows paths relative to the current folder in MERGE."""
+    subprocess.run(["git", "-C", MERGE, "config", "diff.relative", "true"], check=True)
+    try:
+        return call()
+    finally:
+        subprocess.run(["git", "-C", MERGE, "config", "--unset", "diff.relative"], check=True)
+
+
+EXACT = f"gh pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}"
 
 
 def write(path, content="x", tool="Write", cwd=ON_FEAT):
@@ -143,6 +194,11 @@ def write(path, content="x", tool="Write", cwd=ON_FEAT):
 
 def denied(r):
     return bool(r) and r.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def says(r, reason):
+    """Denied, and for the reason the test is about."""
+    return denied(r) and reason in r["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 D, A = denied, (lambda r: not denied(r))
@@ -217,7 +273,7 @@ cases = [
     ("gh pr create allowed", A(bash("gh pr create --draft --title x --body y"))),
     ("gh pr ready allowed", A(bash("gh pr ready 3"))),
     ("gh api read allowed", A(bash("gh api repos/o/r/pulls/3"))),
-    ("gh api create ruleset allowed", A(bash("gh api -X POST repos/o/r/rulesets --input rules.json"))),
+    ("gh api create ruleset", D(bash("gh api -X POST repos/o/r/rulesets --input rules.json"))),
     # 3. secrets
     ("write .env", D(write("/r/.env"))),
     ("write .env.production", D(write("/r/.env.production"))),
@@ -561,51 +617,85 @@ cases = [
     ("time -p cargo test in review allowed", A(bash("time -p cargo test --locked", cwd=REVIEW))),
     ("command -v git allowed", A(bash("command -v git"))),
     ("env with assignment allowed", A(bash("env RUST_LOG=debug cargo build"))),
-    # 11. merges by the lead (ADR 0002): one exact form, never a change to the safety files
+    # 11. merges by the lead (ADR 0002): the whole command is one exact text, and GitHub confirms the rest
     ("lead merge allowed", A(merge(M_DOCS))),
-    ("lead merge from a step worktree path allowed", A(merge(M_DOCS, before=f"cd {ROOT} && ", cwd=ON_FEAT))),
     ("lead merge of an agent definition allowed", A(merge(M_AGENT))),
-    ("merge by a helper agent", D(merge(M_DOCS, agent_id="a1", agent_type="rust-core-engineer"))),
+    ("lead merge of a branch behind main allowed", A(merge(M_BEHIND))),
+    ("lead merge with blank space around it allowed", A(merge(M_DOCS, before="\n ", after=" \n"))),
+    ("merge by a helper agent", says(merge(M_DOCS, agent_id="a1", agent_type="rust-core-engineer"), "helper")),
     ("lead merge after a helper agent's allowed", A(merge(M_DOCS))),
-    ("merge with another email", D(merge(M_DOCS, email="someone@example.com"))),
-    ("merge without the email", D(bash(f"gh pr merge 7 --squash --match-head-commit {M_DOCS}", ROOT))),
-    ("merge --admin", D(merge(M_DOCS, after=" --admin"))),
-    ("merge --auto", D(merge(M_DOCS, after=" --auto"))),
-    ("merge --delete-branch", D(merge(M_DOCS, after=" --delete-branch"))),
-    ("merge --merge", D(merge(M_DOCS, after=" --merge"))),
-    ("merge with a body", D(merge(M_DOCS, after=" --body x"))),
-    ("merge in another repository", D(merge(M_DOCS, after=" -R o/r"))),
-    ("merge with -R before", D(bash(f"gh -R o/r pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
-    ("merge with GH_REPO", D(merge(M_DOCS, before="GH_REPO=o/r "))),
-    ("merge with exported GH_REPO", D(merge(M_DOCS, before="export GH_REPO=o/r; "))),
-    ("merge with GH_TOKEN", D(merge(M_DOCS, before="GH_TOKEN=x "))),
-    ("merge with env GH_REPO", D(merge(M_DOCS, before="env GH_REPO=o/r "))),
-    ("merge without a commit", D(bash("gh pr merge 7 --squash", ROOT))),
-    ("merge without a number", D(bash(f"gh pr merge --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
-    ("merge by branch name", D(bash(f"gh pr merge feat/x --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
-    ("merge with a short commit", D(merge(M_DOCS[:12]))),
-    ("merge with an unknown commit", D(merge("0" * 40))),
-    ("merge with a commit from a variable", D(merge("$SHA"))),
-    ("merge with a commit from an assignment", D(merge("$S", before=f"S={M_DOCS}; "))),
-    ("merge with a commit from a substitution", D(merge("$(git rev-parse HEAD)"))),
-    ("merge through xargs", D(merge(M_DOCS, before="echo --admin | xargs "))),
-    ("merge through time", D(merge(M_DOCS, before="time -p "))),
-    ("merge through sh -c", D(bash(f"sh -c 'xargs gh pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}'", ROOT))),
-    ("merge from a review worktree", D(merge(M_DOCS, cwd=REVIEW))),
-    ("merge outside a repository with origin/main", D(merge(M_DOCS, cwd=ON_MAIN))),
-    ("merge after cd to an unknown directory", D(merge(M_DOCS, before="cd $NOWHERE && "))),
-    ("merge with nothing to merge", D(merge(M_EMPTY))),
-    ("merge a hook change", D(merge(M_HOOK))),
-    ("merge a settings change", D(merge(M_SETTINGS))),
-    ("merge a ruleset change", D(merge(M_RULESET))),
-    ("merge a CODEOWNERS change", D(merge(M_OWNERS))),
-    ("merge an agent instructions change", D(merge(M_RULES))),
-    ("merge a nested agent instructions change", D(merge(M_NESTED))),
-    ("merge a ruleset change in another case", D(merge(M_CASE))),
-    ("merge that renames the guard away", D(merge(M_RENAME))),
-    ("review stays blocked", D(bash("gh pr review 7 --approve", ROOT))),
-    ("release stays blocked", D(bash("gh release create v1", ROOT))),
-    ("api merge stays blocked", D(bash(f"gh api -X PUT repos/o/r/pulls/7/merge -f sha={M_DOCS}", ROOT))),
+    *[(f"merge with {name!r} around it", says(merge(M_DOCS, before=b, after=a), "exactly")) for name, b, a in (
+        ("--admin", "", " --admin"), ("--auto", "", " --auto"), ("--delete-branch", "", " --delete-branch"),
+        ("--merge", "", " --merge"), ("body", "", " --body x"), ("-R", "", " -R o/r"), ("-Ro/r", "", " -Ro/r"),
+        ("GH_REPO", "GH_REPO=o/r ", ""), ("export", "export GH_REPO=o/r; ", ""), ("env", "env GH_REPO=o/r ", ""),
+        ("cd", "cd /tmp && ", ""), ("xargs", "echo --admin | xargs ", ""), ("time", "time -p ", ""),
+        ("sh -c", "sh -c '", "'"), ("eval", "eval ", ""), ("substitution", "echo $(", ")"), ("noglob", "noglob ", ""),
+        ("gtimeout", "gtimeout 60 ", ""), ("function", "function m { ", "; }; m"), ("shift", "echo $((1<<N))\n", ""),
+        ("quoted >", "echo '>' ; ", ""), ("; >", "ls;>/tmp/x ", ""), ("empty variable", "E=; $E ", ""),
+        ("apostrophe comment", "# the judge's PASS\n", ""), ("two comments", "# don't wait\n", "\n# it's judged"),
+        ("comment after", "", " # done"), ("redirect", "", " 2>&1"), ("second command", "", " && ls"))],
+    *[(f"merge form: {c[:60]}", D(bash(c, MERGE))) for c in (
+        "gh pr merge 7 --squash", "# it's fine\ngh pr merge 7 --squash --admin", "gh pr -Ro/r merge 7 --squash",
+        "echo $((1<<N))\ngh api -X PUT repos/o/r/pulls/7/merge", "gh pr 'mer'ge 7", "gh pr mer\\\nge 7", "gh pr \\\n merge 7", "alias g=gh; g pr merge 7",
+        "bash -c 'M=\"gh pr merge\"; $M 7 --admin'", EXACT.replace(" 7 ", " "), EXACT.replace(" 7 ", " feat/x "),
+        EXACT.replace(M_DOCS, M_DOCS[:12]), EXACT.replace(M_DOCS, "$SHA"), EXACT.replace(M_DOCS, "$(git rev-parse HEAD)"),
+        EXACT.split(" --author-email")[0], EXACT.replace("--squash", "--merge"), EXACT.replace("gh pr", "gh  pr"))],
+    ("merge with another email", says(merge(M_DOCS, email="someone@example.com"), "exactly")),
+    ("merge with GH_REPO in the session", says(merge(M_DOCS, environ={"GH_REPO": "o/r"}), "GH_REPO")),
+    ("merge with GH_HOST in the session", says(merge(M_DOCS, environ={"GH_HOST": "x"}), "GH_HOST")),
+    ("merge with GH_TOKEN in the session", says(merge(M_DOCS, environ={"GH_TOKEN": "x"}), "GH_TOKEN")),
+    ("merge with GITHUB_TOKEN in the session", says(merge(M_DOCS, environ={"GITHUB_TOKEN": "x"}), "GITHUB_TOKEN")),
+    ("merge from a review worktree", says(merge(M_DOCS, cwd=os.path.join(MERGE, ".worktrees", "review-x")), "review worktree")),
+    ("merge when main is not fetched", says(merge(M_DOCS, main="1" * 40), "local copy of main")),
+    ("merge when GitHub gives no main", says(merge(M_DOCS, main=""), "local copy of main")),
+    ("merge with a changed live guard", says(edited(".claude/hooks/guard.py", lambda: merge(M_DOCS)), "running guard")),
+    ("merge with changed live settings", says(edited(".claude/settings.json", lambda: merge(M_DOCS)), "running guard")),
+    ("merge a closed pull request", says(merge(M_DOCS, pr={"state": "CLOSED"}), "open")),
+    ("merge a draft", says(merge(M_DOCS, pr={"isDraft": True}), "draft")),
+    ("merge from a fork", says(merge(M_DOCS, pr={"isCrossRepository": True}), "fork")),
+    ("merge into a release branch", says(merge(M_DOCS, pr={"baseRefName": "release/1.0"}), "`main`")),
+    ("merge another head", says(merge(M_DOCS, pr={"headRefOid": M_AGENT}), "head")),
+    *[(f"merge with verdict {b!r}", says(merge(M_DOCS, pr={"body": b}), "judge")) for b in (
+        "", "## Judge verdict\nPending.\n", f"## Judge verdict\nCONDITIONAL PASS, at {M_DOCS[:7]}.\n",
+        f"## Judge verdict\nPASS, at {M_AGENT[:7]}.\n", f"PASS, at {M_DOCS[:7]}\n", f"## Judge verdict\nFAIL\nPASS at {M_DOCS[:7]}\n")],
+    ("merge with a verdict and Windows line ends allowed", A(merge(M_DOCS, pr={"body": f"x\r\n## Judge verdict\r\nPASS at {M_DOCS[:7]}\r\n"}))),
+    ("merge an unknown commit", says(merge("0" * 40), "cannot be read")),
+    ("merge with nothing to merge", says(merge(M_EMPTY), "cannot be read")),
+    *[(f"merge a change to {name}", says(merge(sha), "The owner merges")) for name, sha in LOCKED.items()],
+    ("merge that renames the guard away", says(merge(M_RENAME), "The owner merges")),
+    ("merge a guard rollback", says(merge(M_ROLLBACK), "The owner merges")),
+    ("merge a rollback past a branch named origin/main", says(moved_ref("refs/heads/origin/main", lambda: merge(M_ROLLBACK)), "The owner merges")),
+    ("merge a rollback past a tag named origin/main", says(moved_ref("refs/tags/origin/main", lambda: merge(M_ROLLBACK)), "The owner merges")),
+    ("merge from a subfolder with relative diffs", says(relative(lambda: merge(LOCKED["CLAUDE.md"], cwd=os.path.join(MERGE, "docs"))), "The owner merges")),
+    # 12. gh: only listed subcommands and API writes
+    *[(f"gh denied: {c[:70]}", D(bash(c))) for c in (
+        "gh pr review 7 --approve", "gh release create v1", "gh release upload v1 a", "gh auth token", "gh auth login",
+        "gh repo sync", "gh repo edit --visibility private", "gh repo set-default o/r", "gh pr checkout 7", "gh pr update-branch 7",
+        "gh secret set X", "gh m", "gh m 7", "gh variable set X", "gh extension install o/r", "gh -Ro/r release create v1",
+        "gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
+        "gh api https://api.github.com/graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'",
+        "gh api graphql -f query='mutation{addStar(input:{}){clientMutationId}}'", "gh api graphql -f query=$Q",
+        "gh api -iX PUT repos/o/r/pulls/7/merge", "gh api -iXPUT repos/o/r/pulls/7/merge", "gh api --method=PUT repos/o/r/topics",
+        "gh api /repos/o/r/releases -f tag_name=v1", "gh api -X PUT \"$(cat url)\"", "gh api -X POST repos/o/r/$X",
+        "gh api -X POST repos/o/r/secret-scanning/push-protection-bypasses -f reason=x",
+        "gh api -X POST repos/o/r/dispatches -f event_type=x", "gh api -X POST repos/o/r/branches/x/rename -f new_name=y",
+        "gh api -X PUT repos/o/r/issues/../pulls/7/merge", "gh api -X PUT repos/o/r/pulls/7/update-branch")],
+    *[(f"gh allowed: {c[:70]}", A(bash(c))) for c in (
+        "gh --version", "gh auth status", "gh pr edit 7 --body-file b.md", "gh pr comment 7 --body-file b.md", "gh pr -R o/r view 7",
+        "gh issue create --title x --body y", "gh run watch 5", "gh run view 5 --log", "gh label create x", "gh release view v1",
+        "gh api user --jq .login", "gh api -X PATCH repos/o/r/pulls/7 -f title=x", "gh api repos/o/r/issues/7/comments -f body=x",
+        "gh api /repos/o/r/milestones -f title=x", "gh api 'repos/o/r/rulesets/5' --jq '{name, rules}'", "gh api -i repos/o/r",
+        "gh api graphql -f query='query($n:Int!){viewer{login}}' -F n=1", "gh pr view 7 --json mergeStateStatus,mergeable")],
+    # 13. parsing: comments, quoted punctuation and unreadable commands
+    *[(f"parsed: {c[:60]!r}", D(bash(c))) for c in (
+        "# it's judged\ngit push origin main", "# don't\ngit push origin main\n# won't", "echo '>' ; git push origin main",
+        "echo \"<\" && git push origin main", "ls;>/tmp/x git push origin main", "ls &&>/tmp/x git push origin main",
+        "noglob git push origin main", "nocorrect git push origin main", "gtimeout 60 git push origin main",
+        "function p { git push origin main; }; p", "E=; $E git push origin main", "C='git push origin main'; $C",
+        "ls # it's\ngh release create v1", "echo 'unterminated")],
+    *[(f"still allowed: {c[:60]!r}", A(bash(c))) for c in (
+        "# it's fine\nls -la", "echo a#b 'c # d' && ls", "echo \"it's\" # don't", "echo 'a > b; c | d'", "ls 2>&1 | tail -3 # don't",
+        "echo \"a \\\" b\"", "git log --format='%h > %s'", "echo ${#PATH}")],
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),

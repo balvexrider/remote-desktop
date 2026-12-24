@@ -4,8 +4,9 @@
 Denies:
   1. git push to main or master, force pushes, and pushes whose target cannot be determined,
      including git config that redirects pushes, git send-pack, and shells reading commands from stdin
-  2. approving, releasing or writing to a branch through gh, and merging, except the one form the
-     lead may run on a pull request that leaves the safety files alone (check_merge, ADR 0002)
+  2. every gh command and API write that is not on a short list, which leaves out approving, releasing
+     and writing to a branch. The lead may merge with one exact command, on a pull request that the judge
+     passed and that leaves the safety files alone (check_merge, ADR 0002)
   3. writing files that look like secrets or keys, and content that contains secrets
   4. anything but listed read-and-test commands inside a review worktree (.worktrees/review-*)
   5. changes to the guard itself (.claude/settings*.json, .claude/hooks/) outside a step worktree:
@@ -86,20 +87,27 @@ GH_READ = {
     ("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "list"), ("pr", "status"),
     ("run", "view"), ("run", "list"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
 }
-GH_API_DENY = re.compile(r"(/merges?\b|/git/|/contents/|/releases|/pulls/\d+/reviews)")
-GH_API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-f", "-F",
-                      "--field", "--raw-field", "--input", "--cache", "-p", "--preview", "--hostname"}
-GH_API_FIELD_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
-GH_GRAPHQL_DENY = re.compile(
-    r"mergePullRequest|addPullRequestReview|submitPullRequestReview|enablePullRequestAutoMerge|enqueuePullRequest"
-    r"|updateRefs?|deleteRef|createRef|createCommitOnBranch|mergeBranch"
-    r"|(delete|update)BranchProtectionRule|(delete|update)RepositoryRuleset")
-GH_API_DENY_DELETE = re.compile(r"(/rulesets|/branches/[^/]+/protection)")
-
+GH_ALLOWED = {  # everything else is denied, such as merging, approving, releasing, tokens and settings
+    "pr": {"view", "diff", "checks", "list", "status", "create", "edit", "comment", "ready", "close", "reopen"},
+    "issue": {"view", "list", "status", "create", "edit", "comment", "close", "reopen"},
+    "label": {"list", "create", "edit"}, "run": {"view", "list", "watch", "download", "rerun", "cancel"},
+    "workflow": {"view", "list", "run"}, "release": {"view", "list", "download"}, "repo": {"view", "list"},
+    "ruleset": {"view", "list", "check"}, "auth": {"status"}, "alias": {"list"}, "cache": {"list"},
+}
+GH_API_WRITES = re.compile(
+    r"repos/[^/]+/[^/]+/(issues(/\d+(/(comments|labels|assignees))?)?|issues/comments/\d+"
+    r"|pulls(/\d+(/(comments|requested_reviewers))?)?|pulls/comments/\d+|labels(/[\w%-]+)?|milestones(/\d+)?)")
+GH_API_VALUE_LONG = {"--method", "--header", "--jq", "--template", "--field", "--raw-field", "--input", "--cache",
+                     "--preview", "--hostname"}
+GH_API_VALUE_SHORT = "XHqtfFp"
 MERGE_EMAIL = "291416253+balvexrider@users.noreply.github.com"
-OWNER_MERGES = re.compile(  # a pull request that touches one of these is merged by the owner
-    r"(^|/)\.claude/(hooks/|settings[^/]*$)|^\.github/(rulesets/|codeowners$)|(^|/)claude\.md$", re.I)
-caller = {"helper": False}  # set once per call by decide()
+MERGE_TEXT = f"gh pr merge N --squash --match-head-commit SHA --author-email {MERGE_EMAIL}"
+MERGE_FORM = re.compile(re.escape(MERGE_TEXT).replace("N", r"([1-9][0-9]{0,8})", 1).replace("SHA", r"([0-9a-f]{40})"))
+MERGE_ENV = ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN")
+OWNER_MERGES = re.compile(  # a pull request that changes one of these is merged by the owner
+    r"(^|/)\.claude(/(?!agents/)|$)|^\.github/rulesets(/|$)|(^|/)codeowners$"
+    r"|(^|/)(claude(\.local)?|agents)\.md$|(^|/)\.mcp\.json$", re.I)
+LIVE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # the .claude folder this guard runs from
 
 READ_CMDS = {
     "ls", "cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "ag",
@@ -123,7 +131,7 @@ WRAPPER_VALUE_OPTS = {  # commands that run another command, and their options t
     "command": set(), "builtin": set(), "nohup": set(), "exec": {"-a"}, "time": {"-o", "-f"},
     "sudo": {"-u", "-g", "-h", "-C", "-D", "-p", "-r", "-t", "-U", "-T"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n"}, "stdbuf": {"-i", "-o", "-e"},
-    "caffeinate": {"-t", "-w"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
+    "caffeinate": {"-t", "-w"}, "noglob": set(), "nocorrect": set(), "gtimeout": {"-s", "--signal", "-k", "--kill-after"}, "xcrun": {"--sdk", "--toolchain"}, "arch": {"-arch", "-e", "-d"},
 }
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SAFE_REDIRECT = ("/dev/null", "/dev/stdout", "/dev/stderr", "/tmp/", "/private/tmp/", "/dev/fd/")
@@ -239,14 +247,45 @@ def substitutions(command):
     return bodies, "".join(out)
 
 
+PUNCT = "();<>|&"
+HIDDEN = {ord(c): 0xE000 + i for i, c in enumerate(PUNCT)}  # quoted punctuation is text, not an operator
+SHOWN = {v: chr(k) for k, v in HIDDEN.items()}
+
+
+def plain(command):
+    """The command on one line: comments removed, newlines as `;`, quoted punctuation hidden from the tokenizer."""
+    out, quote, i = [], None, 0
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and quote != "'" and i + 1 < len(command):
+            n = command[i + 1]
+            out.append("" if n == "\n" else "\\" + n.translate(HIDDEN))
+            i += 2
+            continue
+        if quote:
+            quote = None if c == quote else quote
+            out.append(c.translate(HIDDEN))
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        else:
+            out.append({"\n": " ; ", ";": " ; "}.get(c, c))
+        i += 1
+    return "".join(out)
+
+
 def tokenize(command):
-    lex = shlex.shlex(command.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex = shlex.shlex(plain(command), posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     try:
         return list(lex)
     except ValueError:
-        return re.findall(r"[;&|()<>]+|[^\s;&|()<>]+", command.replace("'", " ").replace('"', " "))
+        raise Deny("the quotes in this command do not match up, so it cannot be checked. Fix them, or put the text in a file.")
 
 
 def is_punct(tok):
@@ -258,6 +297,11 @@ def segments(tokens):
     seg, targets, out, i = [], [], [], 0
     while i < len(tokens):
         t = tokens[i]
+        joined = re.match(r"(\|\|?|&&|[()])+(?=.*[<>])", t) if is_punct(t) else None
+        if joined:  # an operator written against a redirect, such as &&>file
+            out.append((seg, targets))
+            seg, targets = [], []
+            t = t[joined.end():]
         if is_punct(t) and ">" in t:
             nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
             if t.endswith("&") and (nxt.isdigit() or nxt == "-"):
@@ -277,7 +321,7 @@ def segments(tokens):
             seg.append(t)
         i += 1
     out.append((seg, targets))
-    return [(s, r) for s, r in out if s or r]
+    return [([w.translate(SHOWN) for w in s], [w.translate(SHOWN) for w in r]) for s, r in out if s or r]
 
 
 # ---------- checks ----------
@@ -344,7 +388,7 @@ def check_push(args, cwd, env_config, env):
         if target in ("HEAD", "@", ""):
             target = current_branch(cwd) or "HEAD"
         if re.sub(r"^(refs/)?heads/", "", target) in PROTECTED or target == "HEAD":
-            raise Deny(f"pushing to or deleting `{target}` is not allowed. Changes reach main only through a pull request merged by the owner (CLAUDE.md).")
+            raise Deny(f"pushing to or deleting `{target}` is not allowed. Changes reach main only through a merged pull request (CLAUDE.md).")
     if not refspecs:
         if deleting:
             raise Deny("`git push --delete` needs an explicit branch.")
@@ -357,81 +401,127 @@ def check_push(args, cwd, env_config, env):
                        "Push a step branch by name.")
 
 
-def check_merge(words, cwd, env):
-    """Allow only the lead's exact squash merge of a judged commit that changes no safety file (ADR 0002)."""
-    form = ["gh", "pr", "merge", "N", "--squash", "--match-head-commit", "SHA", "--author-email", MERGE_EMAIL]
-    if caller["helper"]:
-        raise Deny("helper agents never merge. Only the lead session does (CLAUDE.md).")
-    if len(words) != len(form) or not re.fullmatch(r"[1-9][0-9]*", words[3]) or not re.fullmatch(r"[0-9a-f]{40}", words[6]) \
-            or [w for i, w in enumerate(words) if i not in (3, 6)] != [w for i, w in enumerate(form) if i not in (3, 6)]:
-        raise Deny(f"a merge must be exactly `{' '.join(form)}`, with the pull request number and the full hash of the "
-                   "judged commit, run directly.")
-    if any(k.startswith(("GH_", "GITHUB_")) for k in env) or os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):
-        raise Deny("a merge with a changed `gh` environment cannot be checked.")
-    if "$" in cwd or in_review(".", cwd):
-        raise Deny("merges run from the main checkout or a step worktree, given by a literal path.")
-    diff = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, "diff", "--name-only", "--no-renames", "-z",
-                           f"origin/main...{words[6]}"], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+def ask_github(number):
+    """The commit on main now, and what GitHub says about the pull request."""
+    query = ('{repository(owner:"balvexrider",name:"remote-desktop"){ref(qualifiedName:"refs/heads/main"){target{oid}}'
+             'pullRequest(number:%s){state isDraft isCrossRepository baseRefName headRefOid body}}}' % number)
+    r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + query], capture_output=True, text=True, timeout=10)
+    repo = json.loads(r.stdout)["data"]["repository"]
+    return repo["ref"]["target"]["oid"], repo["pullRequest"]
+
+
+def same_as_main(cwd, main, name):
+    """True when the running guard file `name` is the one in commit `main`."""
+    live = git(cwd, "hash-object", "--no-filters", os.path.join(LIVE, name))
+    return bool(live) and live == git(cwd, "rev-parse", "-q", "--verify", f"{main}:.claude/{name}")
+
+
+def check_merge(number, sha, cwd, helper):
+    """The lead's squash merge of a judged commit that changes no safety file (ADR 0002)."""
+    if helper:
+        raise Deny("helper agents never merge. Only the lead session does (ADR 0002).")
+    changed = [k for k in MERGE_ENV if os.environ.get(k)]
+    if changed:
+        raise Deny(f"a merge with {changed[0]} set in the session cannot be checked.")
+    if in_review(".", cwd):
+        raise Deny("merges do not run from a review worktree.")
+    main, pr = ask_github(number)
+    if not commit_of(cwd, main):
+        raise Deny("the local copy of main is out of date. Run `git fetch origin`, then try again.")
+    if not (same_as_main(cwd, main, "hooks/guard.py") and same_as_main(cwd, main, "settings.json")):
+        raise Deny("the running guard or its settings differ from main. Merge from a session in the main checkout, brought up to date.")
+    verdict = re.search(r"^## Judge verdict\s*\n(.*)", pr["body"], re.M)
+    for ok, why in (
+        (pr["state"] == "OPEN", "it is not open"),
+        (not pr["isDraft"], "it is still a draft"),
+        (not pr["isCrossRepository"], "it comes from a fork"),
+        (pr["baseRefName"] == "main", "it does not target `main`"),
+        (pr["headRefOid"] == sha, "its head is another commit"),
+        (verdict and re.match(r"PASS\b", verdict.group(1)) and sha[:7] in verdict.group(1),
+         "its description gives no judge PASS for this commit under `## Judge verdict`"),
+    ):
+        if not ok:
+            raise Deny(f"pull request {number} cannot be merged: {why} (ADR 0002).")
+    diff = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, "diff", "--name-only", "--no-renames", "--no-relative",
+                           "-z", f"{main}...{sha}"], capture_output=True, text=True, errors="surrogateescape", timeout=GIT_TIMEOUT)
     paths = [p for p in diff.stdout.split("\0") if p]
     if diff.returncode or not paths:
         raise Deny("the changes in this commit cannot be read. Run `git fetch origin` and check the hash.")
     locked = [p for p in paths if OWNER_MERGES.search(p)]
     if locked:
-        raise Deny(f"this pull request changes `{locked[0]}`. The owner merges changes to the guard, the rulesets, "
-                   "CODEOWNERS and the agent instructions (ADR 0002).")
+        raise Deny(f"this pull request changes {ascii(locked[0])}. The owner merges changes to the guard, its settings, the "
+                   "rulesets, CODEOWNERS and the agents' standing instructions (ADR 0002).")
+
+
+def check_text(command):
+    """A second barrier that does not depend on parsing: a command that mentions a merge or a release through gh."""
+    text = re.sub(r"[\"'\\]", "", command.replace("\\\n", " "))
+    if not re.search(r"\bgh\b", text):
+        return
+    if re.search(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|pulls/[^/\s]+/merge\b", text):
+        raise Deny("merging through the API is not allowed (ADR 0002).")
+    for part in re.split(r"[\n;&|]", text):
+        pr = re.search(r"\bpr\b", part)
+        if pr and re.search(r"\bmerge\b", part[pr.end():]):
+            raise Deny(f"a merge must be exactly `{MERGE_TEXT}`, with the pull request number and the full hash of the judged "
+                       "commit, and nothing before or after it. To write about merging, put the text in a file.")
+
+
+def gh_api(args):
+    """The method, endpoint and body fields of a `gh api` call."""
+    method, endpoint, fields, i = "", None, False, 0
+    while i < len(args):
+        a, name, value = args[i], None, None
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in GH_API_VALUE_LONG and not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+        elif a.startswith("-") and len(a) > 1:
+            at = next((j for j, c in enumerate(a[1:], 1) if c in GH_API_VALUE_SHORT), None)
+            if at:
+                name, value = "-" + a[at], a[at + 1:].removeprefix("=")
+                if not value:
+                    i += 1
+                    value = args[i] if i < len(args) else ""
+        elif endpoint is None:
+            endpoint = a
+        if name in ("-X", "--method"):
+            method = value.upper()
+        fields = fields or name in ("-f", "-F", "--field", "--raw-field", "--input")
+        i += 1
+    endpoint = re.sub(r"^(https?://[^/]+)?/*", "", endpoint or "").split("?")[0]
+    return method or ("POST" if fields else "GET"), endpoint
 
 
 def check_gh(words):
     rest, i = [], 1
     while i < len(words):
-        if words[i] in ("-R", "--repo", "--hostname") and i + 1 < len(words):
+        if words[i] in ("-R", "--repo", "--hostname"):
             i += 2
             continue
-        if not words[i].startswith(("--repo=", "-R=")):
+        if not words[i].startswith(("--repo=", "--hostname=")) and not (words[i].startswith("-R") and "api" not in rest[:1]):
             rest.append(words[i])
         i += 1
-    words = words[:1] + rest
-    sub = tuple(words[1:3])
-    if any("$" in w for w in sub):
+    if not rest or rest[0] in ("--version", "version", "--help", "help", "status", "search"):
+        return
+    if any("$" in w for w in rest[:2]) and rest[0] != "api":
         raise Deny("a `gh` subcommand given by a variable or substitution cannot be checked. Write it out.")
-    if sub in (("alias", "set"), ("alias", "import")):
-        raise Deny("setting gh aliases is not allowed. Run gh commands directly.")
-    releasing = sub[:1] == ("release",) and len(sub) == 2 and sub[1] not in ("view", "list", "download")
-    if sub in (("pr", "merge"), ("pr", "review")) or releasing:  # check_words lets the lead's exact merge past this
-        raise Deny(f"`gh {' '.join(sub)}` is not allowed here. Only the owner approves and releases, and the lead merges "
-                   "only with the exact command in ADR 0002.")
-    if len(words) > 1 and words[1] == "api":
-        method, fields, endpoint, body = "GET", False, "", " ".join(words)
-        i = 2
-        while i < len(words):
-            w = words[i]
-            value = words[i + 1] if i + 1 < len(words) else ""
-            if w in ("-X", "--method"):
-                method = value.upper()
-            elif w.startswith("-X") and len(w) > 2:
-                method = w[2:].upper()
-            elif w.startswith("--method="):
-                method = w.split("=", 1)[1].upper()
-            if w in GH_API_FIELD_FLAGS or w.startswith(("--field=", "--raw-field=", "--input=")) \
-                    or (len(w) > 2 and w[:2] in ("-f", "-F")):
-                fields = True
-            if w in GH_API_VALUE_FLAGS:
-                i += 2  # skip the option's value so it is never taken for the endpoint
-                continue
-            if not w.startswith("-") and not endpoint:
-                endpoint = w
-            i += 1
-        if fields and method == "GET" and "-X" not in words and "--method" not in words:
-            method = "POST"
-        if method != "GET" and GH_API_DENY.search(endpoint):
-            raise Deny(f"`gh api {method} {endpoint}` is not allowed. Agents never merge, approve, release or move branch refs (CLAUDE.md).")
-        if method == "DELETE" and GH_API_DENY_DELETE.search(endpoint):
-            raise Deny("deleting rulesets or branch protection is not allowed. Agents never weaken a gate (CLAUDE.md).")
-        from_file = any("=@" in w or w == "--input" or w.startswith("--input=") for w in words)
-        if endpoint == "graphql" and (from_file or SUB in body):
-            raise Deny("GraphQL queries from a file or a substitution cannot be checked. Pass the query inline.")
-        if endpoint == "graphql" and GH_GRAPHQL_DENY.search(body):
-            raise Deny("this GraphQL mutation merges, approves or moves refs. Only the owner does that (CLAUDE.md).")
+    if rest[0] != "api":
+        if len(rest) > 1 and rest[1] not in GH_ALLOWED.get(rest[0], ()) or rest[0] not in GH_ALLOWED:
+            raise Deny(f"`gh {' '.join(rest[:2])}` is not on the guard's list. Only the owner approves, releases and changes "
+                       "settings, and the lead merges only with the exact command in ADR 0002.")
+        return
+    method, endpoint = gh_api(rest[1:])
+    body = " ".join(rest)
+    if endpoint == "graphql":
+        if any("=@" in w or w == "--input" or w.startswith("--input=") for w in rest) or SUB in body or re.search(r"query=\s*\$", body):
+            raise Deny("GraphQL queries from a file, a variable or a substitution cannot be checked. Pass the query inline.")
+        if re.search(r"\bmutation\b", body, re.I):
+            raise Deny("GraphQL mutations are not allowed. Use a listed `gh` command.")
+    elif method != "GET" and not GH_API_WRITES.fullmatch(endpoint):
+        raise Deny(f"`gh api {method} {endpoint}` is not on the guard's list. Agents write only to issues, pull requests, labels "
+                   "and milestones through the API (ADR 0002).")
 
 
 def short_flag(a, letter):
@@ -612,7 +702,7 @@ def guard_differs(gcwd, *revs):
 
 
 def pull_is_safe(gcwd, args):
-    """Only `git pull [origin [main]]` while on main: it brings in what the owner merged."""
+    """Only `git pull [origin [main]]` while on main: it brings in what was merged."""
     positional, i = [], 0
     while i < len(args):
         if args[i] in PULL_VALUE_OPTS:
@@ -702,7 +792,9 @@ def unwrap(words, cwd, env, results, depth):
     so the command that really runs is the one checked."""
     while words:
         w = os.path.basename(words[0])
-        if w in KEYWORDS or w == "export":
+        if w == "function":
+            words = words[2:]
+        elif w in KEYWORDS or w == "export":
             words = take_assignments(words[1:], env)
         elif w == "env":
             words = words[1:]
@@ -743,12 +835,14 @@ def unwrap(words, cwd, env, results, depth):
 
 
 def check_words(words, targets, cwd, env, results, depth):
-    direct = words  # as written: no variables expanded, no wrapper or assignment removed
+    direct = words  # as written, before variables are expanded
     # Expand $VAR from assignments in the same command. Leave unknown ones as they are.
     expand = lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(0)))  # noqa: E731
     words = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, w) for w in words]
     targets = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, t) for t in targets]
     words = take_assignments(words, env)
+    if direct and words and words[0] != direct[len(direct) - len(words)]:  # a variable gave the command word
+        words = words[0].split() + words[1:]
     words = unwrap(words, cwd, env, results, depth)
 
     reviewing = in_review(".", cwd) or "$" in cwd
@@ -903,9 +997,6 @@ def check_words(words, targets, cwd, env, results, depth):
         return cwd
 
     if cmd == "gh":
-        if direct[:3] == ["gh", "pr", "merge"]:
-            check_merge(direct, cwd, env)
-            return cwd
         check_gh(words)
         if touches_review and tuple(args[:2]) not in GH_READ:
             raise Deny("only read-only `gh` commands (view, diff, checks, list, status) are allowed in a review worktree (CLAUDE.md).")
@@ -982,12 +1073,16 @@ def decide(payload):
     tool_input = payload.get("tool_input", {}) or {}
     cwd = payload.get("cwd") or os.getcwd()
     results = []
-    caller["helper"] = bool(payload.get("agent_id"))
     try:
         if tool == "Bash":
             command = tool_input.get("command", "")
             if len(command) > MAX_COMMAND:
                 raise Deny("commands over 64 KB cannot be checked in time. Put the content in a file and run a short command.")
+            exact = MERGE_FORM.fullmatch(command.strip())
+            if exact:
+                check_merge(*exact.groups(), cwd, bool(payload.get("agent_id")))
+                return None
+            check_text(command)
             check_command(command, cwd, {}, results)
         elif tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             check_write(tool_input, cwd)

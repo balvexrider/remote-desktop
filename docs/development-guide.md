@@ -61,7 +61,7 @@ These come from the feasibility study and its follow-up and are not reopened wit
 
 1. Security is a design input, not a final check. Every step that touches network input, authentication, cryptography, privileges, files or dependencies gets a security review before merge.
 2. Evidence over claims. A step is done when its evidence (test output, benchmark results, review reports, judge verdict) is attached to the pull request, not when an agent says it is done.
-3. Independent review. The agent that built something never reviews or approves it. Reviewers receive the code and the specification, never the builder's summary of what it did.
+3. Independent review. The agent that built something never reviews it. Reviewers receive the code and the specification, never the builder's summary of what it did.
 4. Smallest change that works. Every addition passes the simplicity ladder in section 2.4 before code is written.
 5. One recorded decision per gate. The lead agent decides routine gates on the evidence of independent reviewers and the judge. The owner decides what section 0.5 lists.
 6. Stop early. When a gate fails, work on that step stops until the cause is found and fixed (section 4.3).
@@ -74,10 +74,10 @@ The guide is versioned in the repository. Changes go through a pull request with
 
 The lead agent plans, designs, builds, reviews, merges and signs phase gates G1 to G9 without waiting for the owner ([ADR 0002](adr/0002-agent-merges.md)). These stay with the owner:
 
-- public releases: tags, release records, production deployments, store submissions, rollouts, the beta plan, and the launch decision with gate G10
-- any change that weakens a gate, a check, a stop rule, a budget or a protection, and every pull request that changes the guard, the hook settings, the rulesets, CODEOWNERS or an agent instructions file
+- public releases: tags, merges into `release/*` branches and of fixes for released versions, release records, production deployments, store submissions, rollouts, the beta plan, and the launch decision with gate G10
+- any change that weakens a gate, a check, a stop rule, a budget or a protection, and every pull request that changes a file ADR 0002 locks, such as the guard, the rulesets or the agent instructions
 - reopening a decision in section 0.2, and whether the repository stays public (ADR 0001)
-- resuming work after a stop (section 4.3), and accepting a known security risk
+- resuming work after a stop, except where section 4.3 says otherwise, and accepting a known security risk
 - money, contracts, legal matters and code from outside contributors
 - passwords, tokens, signing credentials, account and repository settings
 - updates to installed skills, because they affect the owner's other projects.
@@ -430,7 +430,7 @@ Hosting and protection:
 - `main` and `release/*` branches are in the branch ruleset: pull request required, squash as the only merge method, linear history, signed commits, no new `release/*` branches, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
 - All tags are in the tag ruleset, which blocks creating, moving and deleting them. Only the owner creates tags, using the release procedure under "Versions and releases".
 - While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The judge's PASS on the head commit takes the place of that approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
-- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read and write and without the Administration permission. The lead agent needs write access to merge. The token cannot change settings, rulesets or visibility, and the rulesets refuse direct pushes to `main` and new tags whatever the token allows. The guard hook refuses releases, approvals and direct branch writes through `gh`. Auto-merge stays off. The owner keeps admin access in the browser.
+- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read and write and without the Administration permission. The lead agent needs write access to merge. The token cannot change settings, rulesets or visibility, and the rulesets refuse direct pushes to `main` and new tags whatever the token allows. GitHub may accept release changes, branch renames and push protection bypasses from it, so the guard hook refuses everything through `gh` that is not on its short list (ADR 0002). Auto-merge stays off. The owner keeps admin access in the browser.
 - Token renewal: before the token expires, the owner creates a new one in the browser with the same repository, permissions and a new expiry date, pastes it into `gh auth login --with-token` in their own terminal, and deletes the old one. The owner never uses the browser login of `gh` on the agents' machine, because it stores a full-access credential that agents could use. The lead agent then repeats the credential checks from step 1.5 (plan criterion 8).
 - Known limit: agents can also use the browser through the browser extension, where the owner is signed in as admin, and the token does not limit what is done there. Agents use the browser only when the owner asks for it in chat, and never open repository settings pages.
 - While the project has no outside contributors, GitHub's interaction limits restrict issues, comments and pull requests to repository collaborators. A limit lasts at most six months, so the owner renews it every six months.
@@ -456,7 +456,7 @@ Pull requests and merging:
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
 - Merge method: squash merge, with the pull request title and description as the commit message.
 - The lead agent merges, and helper agents never do. The owner merges what section 0.5 reserves. `/ship` and `/steward` are instructed never to merge.
-- Before merging, the lead agent checks that the judge returned PASS for the head commit and that the report is on the pull request, that no Critical or High finding is open, that every check is green, that the ruleset check passes, and that the title and description are ready to become the commit message. It then runs the command in ADR 0002, which fails if the head has moved. The guard hook allows only that command, only from the lead session, and only when no safety file changes.
+- Before merging, the lead agent checks that the judge returned PASS for the head commit and that the report is on the pull request, that no Critical or High finding is open, that every check is green, that the ruleset check passes, and that the title and description are ready to become the commit message. The first line under `## Judge verdict` gives the PASS and the commit. It then runs the command in ADR 0002, and the guard hook checks the conditions listed there. If the report describes a security weakness that is still open, the public copy carries only a neutral reference (section 2.10).
 - For a merge that stays with the owner, the lead agent sends a summary and the same command. The owner runs it in their own prompt, or merges in the browser after checking that the head is the judged commit. The owner never signs in to `gh` with the browser login on the agents' machine.
 - A merged change that turns out to be wrong is undone with a revert pull request, which goes through the same checks.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
@@ -672,6 +672,8 @@ When work stops, the lead agent:
 3. proposes the fix or the return point (design, plan or build)
 4. resumes only after the owner agrees, and re-runs every stage from the return point.
 
+Rule 2 does not wait for the owner when a review finds the problem in work that is not merged. The lead agent fixes it in stage I, the reviewer who found it confirms the fix, the judge still has to return PASS, and the owner reads about it in the next summary. The lead agent still stops and asks if the fix needs a change to the approved plan or if any other stop rule applies, for example because the fix has failed three times, a secret has leaked, `main` is broken or a released version is affected.
+
 Work across the whole project stops when:
 
 - `main` is red for more than one working day
@@ -736,7 +738,7 @@ Steps 1.1 to 1.4 build the process tools themselves, so they run before branch p
 | Step | Task | Builder | Skills | Reviewers |
 |---|---|---|---|---|
 | 1.1 | Initialise git in `remote-desktop/`, add `.gitignore`, README, proprietary licence notice, `CHANGELOG.md`, and the existing `docs/` and `spikes/` as they are. Create the private GitHub repository and push `main`. | Lead agent | none | `development-judge` (nothing sensitive committed, `.gitignore` covers build output, keys and local settings) |
-| 1.2 | Write the project `CLAUDE.md`: points to this guide, lists the stop rules, the licence ban, the review order and independence rules, and the rule that agents never merge or weaken gates. | Lead agent | `humanizer` | `development-judge` |
+| 1.2 | Write the project `CLAUDE.md`: points to this guide, lists the stop rules, the licence ban, the review order and independence rules, and the rules on merging and on never weakening gates (changed by ADR 0002). | Lead agent | `humanizer` | `development-judge` |
 | 1.3 | Create the eleven project agents in `.claude/agents/` from the template in appendix A. | Lead agent | none | `development-judge` (each definition for clarity, safety and tool limits) |
 | 1.4 | Claude Code hooks: block direct pushes to `main` and force pushes, block writing files that look like secrets or keys, remind the agent to run `just check` before commits, and block `git push`, `git commit` and file-writing commands when the working directory is a review worktree (`.worktrees/review-*`). The step 1.4 commit is pushed before the push hook is switched on. | Lead agent | `update-config` | `security-auditor`, `development-judge` |
 | 1.5 | Repository protection: rulesets for `main`, `release/*` and all tags as in section 2.10, required approvals set to 0 while the owner is the only human, signed commits, CODEOWNERS (owner for everything). | `devops-engineer` | `devops-pro` | `security-auditor` |
