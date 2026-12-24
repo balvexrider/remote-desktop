@@ -989,6 +989,7 @@ cases += [(f"reaches the live guard {i}: {c!r}", D(bash(c, cwd=ROOT))) for i, c 
     "parallel 'rm .claude/hooks/guard.py' ::: 1", "parallel 'rm {}' ::: a", "git ls-files | parallel rm", "tmux new -d 'rm .claude/hooks/guard.py'",
     "tmux send-keys 'rm .claude/hooks/guard.py' Enter", "cd .claude/hooks && wget https://example.com/x", "cd .claude/hooks && curl -O https://example.com/guard.py",
     "curl --output-dir .claude/hooks -O https://example.com/guard.py", "cd .claude/hooks && curl -O https://example.com/guard.py/",
+    "cd .claude/hooks && curl -O 'https://example.com/*/guard.py'", "cd .claude/hooks && curl -O 'https://example.com/guard.py?*'",
     "parallel prettier --write ::: a", "parallel /bin/sh -c x ::: a"))]
 cases += [(f"changed by {c!r}", D(bash(f"B=feat/x; {c}; git push origin $B"))) for c in (
     "print -v B main", "mapfile B < f", "readarray B < f", "getopts ab B", "vared B")]

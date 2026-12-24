@@ -1378,8 +1378,8 @@ def check_words(words, targets, cwd, env, results, depth):
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
             found = [(OUTPUT_OPTION[cmd].match(a), after) for a, after in zip(args, args[1:] + [""])]
             outs += [m.group(1) or after for m, after in found if m]
-            urls = [a.rstrip("/") for a in args]
-            if any(guard_file(os.path.basename(u), cwd) for u in urls if "/" in u and "*" not in u):  # saved here under its own name
+            saved = [os.path.basename(re.split(r"[?#]", a)[0].rstrip("/")) for a in args if "/" in a]
+            if any(guard_file(name, cwd) for name in saved if name not in ("", "*")):  # * comes from a header such as Accept: */*
                 raise Deny("this download could replace the guard. Save it under /tmp.")
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
