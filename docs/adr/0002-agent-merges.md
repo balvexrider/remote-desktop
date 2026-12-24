@@ -74,6 +74,7 @@ The owner agreed on 24 December 2026 that the limits of this setup may be public
 - It does not read script files, code given to an interpreter on standard input, or the tools of browser and other extensions.
 - It cannot always work out a name or value that the shell computes while it runs, and it knows only a short list of programs that run other programs.
 - It knows the usual commands that change files. A formatter or another tool that edits files in place can still change the running guard in the main checkout. Every merge is then refused, because the guard no longer matches `main`.
+- In its own folders it refuses `curl` and `wget` downloads that choose their own file name. Elsewhere it does not read every form of such a download, so a file whose name looks like a key can be saved.
 - Contrived shell forms can still hide a command from it. The exact forms are kept in the private record.
 - It refuses some harmless commands, such as a sum with `<<`, the zsh pattern `(#q...)`, a `case` inside a substitution, and some `[[ ... ]]` tests and arrays.
 - A very long command, or a merge check on a slow connection, can take longer than the hook's 15 second timeout. The call is then blocked without a useful message.

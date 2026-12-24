@@ -8,7 +8,8 @@ Denies:
      and writing to a branch. The lead may merge with one exact command, on a pull request that the judge
      passed and that leaves the safety files alone (check_merge, ADR 0002). Also reading stored logins,
      and reaching GitHub with curl or wget for anything but plain reads
-  3. writing files that look like secrets or keys, and content that contains secrets
+  3. writing files that look like secrets or keys, and content that contains secrets. Some downloads
+     are left out (known limits in ADR 0002)
   4. anything but listed read-and-test commands inside a review worktree (.worktrees/review-*)
   5. changes to the guard itself (.claude/settings*.json, .claude/hooks/) outside a step worktree:
      editing, removing or moving it, and checkout, switch, reset, merge, rebase, pull, cherry-pick,
@@ -150,6 +151,8 @@ WRAPPER_VALUE_OPTS = {  # commands and zsh keywords that run another command, an
     "arch": {"-arch", "-e", "-d"},
 }
 GNU_TOOLS = WRITERS - {"unzip"} | set(WRAPPER_VALUE_OPTS) | {"sed", "find", "xargs", "env", "awk"}  # gunzip is a tool of its own
+# Every option of xargs on macOS and GNU. Group 1 is set when the value is the next word, as in -n 1 and -0n 1.
+XARGS_OPTION = re.compile(r"-[0oprtx]*(?:([nIPLEdsaJRS])|[nIPLEdsaJRS].+|[eil].*)?|--(?:[a-z-]+=.*|null|no-run-if-empty|interactive|verbose|exit|open-tty|eof|replace|show-limits|help|version)?")
 RUNNERS = {"watch", "flock", "ssh", "tmux", "launchctl", "osascript", "parallel"}  # take a command in forms of their own
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf", "print",
@@ -1144,7 +1147,10 @@ def unwrap(words, cwd, env, results, depth):
         elif w == "xargs":
             words = words[1:]
             while words and words[0].startswith("-"):
-                words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s", "-a", "-J", "-R", "-S") else words[1:]
+                option = XARGS_OPTION.fullmatch(words[0])
+                if not option:
+                    raise Deny(f"`xargs {words[0]}` is not an option the guard knows, so the command cannot be checked. Use the short options.")
+                words = words[2:] if option.group(1) else words[1:]
             words = unwrap(words, cwd, env, results, depth)
             if words and command_name(words[0]) == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
@@ -1385,7 +1391,8 @@ def check_words(words, targets, cwd, env, results, depth):
                 secret_name(d) for d in (dests if edits or cmd in ("tee", "dd") else dests[-1:])):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")
     if cmd in ("openssl", "curl", "wget", "ssh-keygen", "rsync"):
-        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-O", "-f")]
+        # After -O of curl usually comes the address. Other forms are not read, on purpose (known limits in ADR 0002).
+        outs = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-out", "-keyout", "-o", "-O", "--output", "-f")]
         if cmd == "rsync" and args:
             outs.append(args[-1])
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
