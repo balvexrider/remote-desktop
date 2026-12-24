@@ -57,6 +57,38 @@ SAME = commit_guard("strong = True\n", "same")
 UPSTREAM = commit_guard("strong = True  # newer, merged by the owner\n", "upstream")
 subprocess.run(["git", "-C", ROOT, "update-ref", "refs/remotes/origin/main", UPSTREAM], check=True)
 
+
+
+def branch_with(branch, *paths, move=None):
+    """A commit on a new branch from main in ROOT that writes `paths`, or renames `move`. Returns its hash."""
+    g = ["git", "-C", ROOT, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(g + ["checkout", "-q", "-b", branch, "main"], check=True)
+    for path in paths:
+        full = os.path.join(ROOT, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(branch)
+        subprocess.run(g + ["add", "-f", path], check=True)
+    if move:
+        subprocess.run(g + ["mv", *move], check=True)
+    subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", branch], check=True)
+    sha = subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(g + ["checkout", "-q", "main"], check=True)
+    return sha
+
+
+M_DOCS = branch_with("m-docs", "docs/guide.md", "core/src/lib.rs")
+M_EMPTY = branch_with("m-empty")
+M_HOOK = branch_with("m-hook", "docs/other.md", ".claude/hooks/extra.py")
+M_SETTINGS = branch_with("m-settings", ".claude/settings.json")
+M_RULESET = branch_with("m-ruleset", ".github/rulesets/main.json")
+M_OWNERS = branch_with("m-owners", ".github/CODEOWNERS")
+M_RULES = branch_with("m-rules", "CLAUDE.md")
+M_NESTED = branch_with("m-nested", "core/CLAUDE.md")
+M_CASE = branch_with("m-case", ".github/RULESETS/main.json")
+M_RENAME = branch_with("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
+M_AGENT = branch_with("m-agent", ".claude/agents/builder.md")
+
 # A checkout whose previous branch (@{-1}) has a weaker guard.
 SWITCHED = repo("switched", "main")
 commit_guard("strong = True\n", root=SWITCHED)
@@ -90,8 +122,13 @@ PEM = "-----BEGIN " + "RSA PRIVATE KEY-----"
 PGP = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"
 
 
-def bash(cmd, cwd=ON_FEAT):
-    return guard.decide({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd})
+def bash(cmd, cwd=ON_FEAT, **extra):
+    return guard.decide({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd, **extra})
+
+
+def merge(sha, before="", after="", cwd=ROOT, email=guard.MERGE_EMAIL, **extra):
+    """The one merge command the lead may run, with optional text around it."""
+    return bash(f"{before}gh pr merge 7 --squash --match-head-commit {sha} --author-email {email}{after}", cwd, **extra)
 
 
 def write(path, content="x", tool="Write", cwd=ON_FEAT):
@@ -524,6 +561,51 @@ cases = [
     ("time -p cargo test in review allowed", A(bash("time -p cargo test --locked", cwd=REVIEW))),
     ("command -v git allowed", A(bash("command -v git"))),
     ("env with assignment allowed", A(bash("env RUST_LOG=debug cargo build"))),
+    # 11. merges by the lead (ADR 0002): one exact form, never a change to the safety files
+    ("lead merge allowed", A(merge(M_DOCS))),
+    ("lead merge from a step worktree path allowed", A(merge(M_DOCS, before=f"cd {ROOT} && ", cwd=ON_FEAT))),
+    ("lead merge of an agent definition allowed", A(merge(M_AGENT))),
+    ("merge by a helper agent", D(merge(M_DOCS, agent_id="a1", agent_type="rust-core-engineer"))),
+    ("lead merge after a helper agent's allowed", A(merge(M_DOCS))),
+    ("merge with another email", D(merge(M_DOCS, email="someone@example.com"))),
+    ("merge without the email", D(bash(f"gh pr merge 7 --squash --match-head-commit {M_DOCS}", ROOT))),
+    ("merge --admin", D(merge(M_DOCS, after=" --admin"))),
+    ("merge --auto", D(merge(M_DOCS, after=" --auto"))),
+    ("merge --delete-branch", D(merge(M_DOCS, after=" --delete-branch"))),
+    ("merge --merge", D(merge(M_DOCS, after=" --merge"))),
+    ("merge with a body", D(merge(M_DOCS, after=" --body x"))),
+    ("merge in another repository", D(merge(M_DOCS, after=" -R o/r"))),
+    ("merge with -R before", D(bash(f"gh -R o/r pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
+    ("merge with GH_REPO", D(merge(M_DOCS, before="GH_REPO=o/r "))),
+    ("merge with exported GH_REPO", D(merge(M_DOCS, before="export GH_REPO=o/r; "))),
+    ("merge with GH_TOKEN", D(merge(M_DOCS, before="GH_TOKEN=x "))),
+    ("merge with env GH_REPO", D(merge(M_DOCS, before="env GH_REPO=o/r "))),
+    ("merge without a commit", D(bash("gh pr merge 7 --squash", ROOT))),
+    ("merge without a number", D(bash(f"gh pr merge --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
+    ("merge by branch name", D(bash(f"gh pr merge feat/x --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}", ROOT))),
+    ("merge with a short commit", D(merge(M_DOCS[:12]))),
+    ("merge with an unknown commit", D(merge("0" * 40))),
+    ("merge with a commit from a variable", D(merge("$SHA"))),
+    ("merge with a commit from an assignment", D(merge("$S", before=f"S={M_DOCS}; "))),
+    ("merge with a commit from a substitution", D(merge("$(git rev-parse HEAD)"))),
+    ("merge through xargs", D(merge(M_DOCS, before="echo --admin | xargs "))),
+    ("merge through time", D(merge(M_DOCS, before="time -p "))),
+    ("merge through sh -c", D(bash(f"sh -c 'xargs gh pr merge 7 --squash --match-head-commit {M_DOCS} --author-email {guard.MERGE_EMAIL}'", ROOT))),
+    ("merge from a review worktree", D(merge(M_DOCS, cwd=REVIEW))),
+    ("merge outside a repository with origin/main", D(merge(M_DOCS, cwd=ON_MAIN))),
+    ("merge after cd to an unknown directory", D(merge(M_DOCS, before="cd $NOWHERE && "))),
+    ("merge with nothing to merge", D(merge(M_EMPTY))),
+    ("merge a hook change", D(merge(M_HOOK))),
+    ("merge a settings change", D(merge(M_SETTINGS))),
+    ("merge a ruleset change", D(merge(M_RULESET))),
+    ("merge a CODEOWNERS change", D(merge(M_OWNERS))),
+    ("merge an agent instructions change", D(merge(M_RULES))),
+    ("merge a nested agent instructions change", D(merge(M_NESTED))),
+    ("merge a ruleset change in another case", D(merge(M_CASE))),
+    ("merge that renames the guard away", D(merge(M_RENAME))),
+    ("review stays blocked", D(bash("gh pr review 7 --approve", ROOT))),
+    ("release stays blocked", D(bash("gh release create v1", ROOT))),
+    ("api merge stays blocked", D(bash(f"gh api -X PUT repos/o/r/pulls/7/merge -f sha={M_DOCS}", ROOT))),
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),

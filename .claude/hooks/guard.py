@@ -4,7 +4,8 @@
 Denies:
   1. git push to main or master, force pushes, and pushes whose target cannot be determined,
      including git config that redirects pushes, git send-pack, and shells reading commands from stdin
-  2. merging, approving, releasing or writing to a branch through gh
+  2. approving, releasing or writing to a branch through gh, and merging, except the one form the
+     lead may run on a pull request that leaves the safety files alone (check_merge, ADR 0002)
   3. writing files that look like secrets or keys, and content that contains secrets
   4. anything but listed read-and-test commands inside a review worktree (.worktrees/review-*)
   5. changes to the guard itself (.claude/settings*.json, .claude/hooks/) outside a step worktree:
@@ -94,6 +95,11 @@ GH_GRAPHQL_DENY = re.compile(
     r"|updateRefs?|deleteRef|createRef|createCommitOnBranch|mergeBranch"
     r"|(delete|update)BranchProtectionRule|(delete|update)RepositoryRuleset")
 GH_API_DENY_DELETE = re.compile(r"(/rulesets|/branches/[^/]+/protection)")
+
+MERGE_EMAIL = "291416253+balvexrider@users.noreply.github.com"
+OWNER_MERGES = re.compile(  # a pull request that touches one of these is merged by the owner
+    r"(^|/)\.claude/(hooks/|settings[^/]*$)|^\.github/(rulesets/|codeowners$)|(^|/)claude\.md$", re.I)
+caller = {"helper": False}  # set once per call by decide()
 
 READ_CMDS = {
     "ls", "cat", "head", "tail", "less", "more", "wc", "grep", "egrep", "fgrep", "rg", "ag",
@@ -351,6 +357,30 @@ def check_push(args, cwd, env_config, env):
                        "Push a step branch by name.")
 
 
+def check_merge(words, cwd, env):
+    """Allow only the lead's exact squash merge of a judged commit that changes no safety file (ADR 0002)."""
+    form = ["gh", "pr", "merge", "N", "--squash", "--match-head-commit", "SHA", "--author-email", MERGE_EMAIL]
+    if caller["helper"]:
+        raise Deny("helper agents never merge. Only the lead session does (CLAUDE.md).")
+    if len(words) != len(form) or not re.fullmatch(r"[1-9][0-9]*", words[3]) or not re.fullmatch(r"[0-9a-f]{40}", words[6]) \
+            or [w for i, w in enumerate(words) if i not in (3, 6)] != [w for i, w in enumerate(form) if i not in (3, 6)]:
+        raise Deny(f"a merge must be exactly `{' '.join(form)}`, with the pull request number and the full hash of the "
+                   "judged commit, run directly.")
+    if any(k.startswith(("GH_", "GITHUB_")) for k in env) or os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):
+        raise Deny("a merge with a changed `gh` environment cannot be checked.")
+    if "$" in cwd or in_review(".", cwd):
+        raise Deny("merges run from the main checkout or a step worktree, given by a literal path.")
+    diff = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", cwd, "diff", "--name-only", "--no-renames", "-z",
+                           f"origin/main...{words[6]}"], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    paths = [p for p in diff.stdout.split("\0") if p]
+    if diff.returncode or not paths:
+        raise Deny("the changes in this commit cannot be read. Run `git fetch origin` and check the hash.")
+    locked = [p for p in paths if OWNER_MERGES.search(p)]
+    if locked:
+        raise Deny(f"this pull request changes `{locked[0]}`. The owner merges changes to the guard, the rulesets, "
+                   "CODEOWNERS and the agent instructions (ADR 0002).")
+
+
 def check_gh(words):
     rest, i = [], 1
     while i < len(words):
@@ -367,8 +397,9 @@ def check_gh(words):
     if sub in (("alias", "set"), ("alias", "import")):
         raise Deny("setting gh aliases is not allowed. Run gh commands directly.")
     releasing = sub[:1] == ("release",) and len(sub) == 2 and sub[1] not in ("view", "list", "download")
-    if sub in (("pr", "merge"), ("pr", "review")) or releasing:
-        raise Deny(f"`gh {' '.join(sub)}` is not allowed. Only the owner merges, approves and releases (CLAUDE.md).")
+    if sub in (("pr", "merge"), ("pr", "review")) or releasing:  # check_words lets the lead's exact merge past this
+        raise Deny(f"`gh {' '.join(sub)}` is not allowed here. Only the owner approves and releases, and the lead merges "
+                   "only with the exact command in ADR 0002.")
     if len(words) > 1 and words[1] == "api":
         method, fields, endpoint, body = "GET", False, "", " ".join(words)
         i = 2
@@ -712,6 +743,7 @@ def unwrap(words, cwd, env, results, depth):
 
 
 def check_words(words, targets, cwd, env, results, depth):
+    direct = words  # as written: no variables expanded, no wrapper or assignment removed
     # Expand $VAR from assignments in the same command. Leave unknown ones as they are.
     expand = lambda m: env.get(m.group(1), os.environ.get(m.group(1), m.group(0)))  # noqa: E731
     words = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", expand, w) for w in words]
@@ -871,6 +903,9 @@ def check_words(words, targets, cwd, env, results, depth):
         return cwd
 
     if cmd == "gh":
+        if direct[:3] == ["gh", "pr", "merge"]:
+            check_merge(direct, cwd, env)
+            return cwd
         check_gh(words)
         if touches_review and tuple(args[:2]) not in GH_READ:
             raise Deny("only read-only `gh` commands (view, diff, checks, list, status) are allowed in a review worktree (CLAUDE.md).")
@@ -947,6 +982,7 @@ def decide(payload):
     tool_input = payload.get("tool_input", {}) or {}
     cwd = payload.get("cwd") or os.getcwd()
     results = []
+    caller["helper"] = bool(payload.get("agent_id"))
     try:
         if tool == "Bash":
             command = tool_input.get("command", "")

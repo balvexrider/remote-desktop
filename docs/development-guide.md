@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.6, 24 December 2026
+Version: 1.7, 24 December 2026
 
-Status: version 1.6 approved by the owner on 24 December 2026. The small corrections made while merging version 1.5 into it are approved when the owner merges pull request 4.
+Status: version 1.7 is approved when the owner merges the pull request that adds ADR 0002. Version 1.6 was approved by the owner on 24 December 2026.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -63,12 +63,26 @@ These come from the feasibility study and its follow-up and are not reopened wit
 2. Evidence over claims. A step is done when its evidence (test output, benchmark results, review reports, judge verdict) is attached to the pull request, not when an agent says it is done.
 3. Independent review. The agent that built something never reviews or approves it. Reviewers receive the code and the specification, never the builder's summary of what it did.
 4. Smallest change that works. Every addition passes the simplicity ladder in section 2.4 before code is written.
-5. One owner decision per gate. Agents recommend. Only the owner approves gates, merges pull requests and releases.
+5. One recorded decision per gate. The lead agent decides routine gates on the evidence of independent reviewers and the judge. The owner decides what section 0.5 lists.
 6. Stop early. When a gate fails, work on that step stops until the cause is found and fixed (section 4.3).
 
 ### 0.4 Changing this guide
 
-The guide is versioned in the repository. Changes go through a pull request with a short rationale, are reviewed by `development-judge` for consistency with the rest of the guide, and are approved by the owner. Changes that weaken a gate also need an ADR.
+The guide is versioned in the repository. Changes go through a pull request with a short rationale, are reviewed by `development-judge` for consistency with the rest of the guide, and are merged like any other pull request. Changes that weaken a gate also need an ADR approved by the owner. If it is unclear whether a change weakens a gate, it counts as one that does.
+
+### 0.5 What the owner decides
+
+The lead agent plans, designs, builds, reviews, merges and signs phase gates G1 to G9 without waiting for the owner ([ADR 0002](adr/0002-agent-merges.md)). These stay with the owner:
+
+- public releases: tags, release records, production deployments, store submissions, rollouts, the beta plan, and the launch decision with gate G10
+- any change that weakens a gate, a check, a stop rule, a budget or a protection, and every pull request that changes the guard, the hook settings, the rulesets, CODEOWNERS or an agent instructions file
+- reopening a decision in section 0.2, and whether the repository stays public (ADR 0001)
+- resuming work after a stop (section 4.3), and accepting a known security risk
+- money, contracts, legal matters and code from outside contributors
+- passwords, tokens, signing credentials, account and repository settings
+- updates to installed skills, because they affect the owner's other projects.
+
+The lead agent sends the owner a short summary after each merge and at each phase gate, and tells them at once about a Critical finding or a stop. The owner can take back any decision at any time.
 
 ---
 
@@ -78,7 +92,7 @@ The guide is versioned in the repository. Changes go through a pull request with
 
 | Role | Who | Responsibilities |
 |---|---|---|
-| Owner | You | Approves designs, plans, gates and merges. Accepts or rejects risk. Runs user-triggered commands (`/ship`, `/steward`, `/code-review ultra`). Holds production and signing credentials. |
+| Owner | You | Decides what section 0.5 lists. Accepts or rejects risk. Runs user-triggered commands (`/ship`, `/steward`, `/code-review ultra`). Holds production and signing credentials. |
 | Contractors (later) | Engineers you hire | Own a code area (section 16). Review pull requests in their area. Never approve their own work. |
 | External specialists | Penetration testers, a lawyer | Independent security test before launch. Codec licensing, privacy and terms advice. |
 
@@ -90,9 +104,10 @@ The main Claude Code session acts as the lead agent (orchestrator). It:
 - invokes process skills in the order section 3 sets
 - dispatches builder agents for implementation and reviewer agents for reviews
 - collects evidence and review reports into the pull request
-- presents the owner with a short decision summary at each approval point.
+- approves designs and plans, signs phase gates G1 to G9 and merges, within section 0.5
+- sends the owner a short summary after each merge and at each phase gate.
 
-The lead agent never approves its own work, never merges, and never weakens a gate.
+The lead agent never reviews its own work, never merges without a judge PASS, and never weakens a gate.
 
 ### 1.3 Existing agents
 
@@ -194,14 +209,14 @@ R = does the work, A = approves, C = consulted (reviews), I = informed.
 
 | Activity | Lead agent | Builders | Reviewers | Judge | Owner |
 |---|---|---|---|---|---|
-| Design and ADRs | R | C | C | C | A |
-| Step plan | R | C | C | | A |
+| Design and ADRs | A, R | C | C | C | I (A for section 0.5) |
+| Step plan | A, R | C | C | | I |
 | Implementation and tests | I | R | | | I |
 | Static checks and CI | R | R | | | I |
 | Code, security, architecture, performance reviews | R (dispatch) | | R | | I |
 | Judge verdict | R (dispatch) | | | R | I |
-| Merge | | | | | A, R |
-| Phase gate | R (prepare) | | C | R | A |
+| Merge | A, R | | | C | I (A, R for section 0.5) |
+| Phase gate | A, R | | C | R | I (A for G10) |
 | Release | R (prepare) | | C | C | A, R |
 
 ### 1.7 Using the skills together
@@ -223,7 +238,7 @@ The other stages use the skills section 3.1 names for them.
 Superpowers:
 
 - Save designs in `docs/specs/` and plans in `docs/plans/`, not in the skill's own folders.
-- A small change may have a short plan, and a short design when it needs one. The owner still approves them.
+- A small change may have a short plan, and a short design when it needs one. The lead agent still approves them before the build starts.
 - A plan records decisions: files, signatures, test names with their assertions, exact values and acceptance criteria. Leave function bodies out unless the algorithm itself is the decision.
 - Use `superpowers:subagent-driven-development` when a plan has several independent tasks, or touches cryptography, authentication, privileges or untrusted input. For other small or tightly linked work, use `superpowers:executing-plans`.
 - Run one builder at a time in a worktree. Give each builder its task brief as a file, with every requirement written down.
@@ -231,23 +246,23 @@ Superpowers:
 - The skill settles most open questions itself and carries on. Here it may do that only for choices inside the approved plan, and it records each one in the pull request. Every stop rule in section 4.3 still stops the work.
 - The skill checks each task during stage E and gives that reviewer the builder's report. Here the reviewer gets the task brief, the diff, and the test commands with their output, and never the report. It works in a review worktree like any other reviewer.
 - The task check never counts as a stage H review. R1 takes the place of the skill's final whole-branch review.
-- Treat the skill's Important findings as High, and fix every High finding before starting the next task. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list. An unfixed security weakness is tracked privately instead (section 2.10).
+- Treat the skill's Important findings as High, and fix every High finding before starting the next task. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list. For an unfixed security weakness, the pull request and the list carry only a neutral reference, and the detail is tracked privately (section 2.10).
 - When finishing a branch, choose the pull request or keep the branch. Never choose the local merge. Never delete uncommitted files without the owner's answer about those files.
 - The optional visual companion loads a logo from the vendor's website, which reveals the version in use. Set `SUPERPOWERS_DISABLE_TELEMETRY=1` before using it.
 
 Ponytail:
 
-- Builders work at level `full`. Level `ultra` is not used, because it reopens requests the owner has already approved.
+- Builders work at level `full`. Level `ultra` is not used, because it reopens decisions that are already approved.
 - The ruleset reaches every agent through a hook. Its rules on short replies do not apply to reviewers or the judge, who report every finding in the format their definition sets.
 - Its "one small test" is a minimum. Test-first work and the coverage thresholds in section 2.7 still apply.
 - Builders list anything they skipped. If the approved plan asked for it, the task is not finished.
-- Mark a deliberate shortcut with `shortcut: <the limit>, <when to upgrade>`. Never use the skill's name in the marker. Each phase gate lists the markers with `git grep -n 'shortcut:' -- ':!docs'` and opens an issue for each one whose limit has been reached.
+- Mark a deliberate shortcut with `shortcut: <the limit>, <when to upgrade>`. Never use the skill's name in the marker. Each phase gate lists the markers with `git grep -n 'shortcut:' -- ':!docs'` and opens an issue for each one whose limit has been reached. A shortcut that leaves a security weakness is not marked this way. It is tracked privately (section 2.10).
 - `ponytail:ponytail-review` never replaces R1 or the security review. Version 4 looks only for excess code. Version 5 also reports bugs, risks and missing tests, and those findings get a severity from section 4.1 like any other.
 - `/ponytail-task-to-pr` is not used. It publishes reviews on GitHub and skips this guide's design, plan approval and judge stages.
 
 UI UX Pro Max:
 
-- In step 2.8 the lead agent generates one design system with `--design-system --persist -p remote-desktop --output-dir <path>`, where the path is the full path of the `docs` folder in its worktree. The result is a draft. The lead agent removes web-only advice such as landing page sections, hover rules and web font imports, and the owner approves the rest with the design.
+- In step 2.8 the lead agent generates one design system with `--design-system --persist -p remote-desktop --output-dir <path>`, where the path is the full path of the `docs` folder in its worktree. The result is a draft. The lead agent removes web-only advice such as landing page sections, hover rules and web font imports, and the rest is approved with the design.
 - After approval, `docs/design-system/remote-desktop/MASTER.md` is the source for colour, type and spacing. Builders read it before each screen, and a file in `pages/` may override it for one screen. After approval, never run `--persist` again unless the owner asks, because version 2.5.0 overwrites `MASTER.md` without warning. Write page files by hand.
 - Native conventions win over its suggestions: `apple-design` on macOS and iOS, `android-senior` on Android, and `mobile-uiux-senior` for mobile flows.
 - Search for one thing at a time in two to five words, and name the `--domain` or `--stack`. Retry once. If nothing fits, say so and do not present general advice as a match.
@@ -323,6 +338,7 @@ Deliberate shortcuts with a known limit carry a comment in the form `shortcut: <
 
 - Allowed licences: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode, CC0, and the AOMedia patent licence. MPL-2.0 only with `voltagent-biz:license-engineer` approval.
 - Banned: GPL, AGPL, LGPL, SSPL and any licence that would force the product's source open. No code copied from RustDesk or any other copyleft project.
+- A tool that only runs on development machines or in CI, such as ShellCheck, may have a banned licence. It is never linked, copied from, bundled or shipped.
 - `cargo-deny` enforces this for Rust. Equivalent licence checks run for Dart, Kotlin and Swift packages.
 - Every new dependency needs: the simplicity ladder answer, licence check, maintenance check (recent releases, open security issues), and a note in the pull request. New native dependencies also need `security-auditor` review.
 - Advisories are checked on every CI run and daily on `main`.
@@ -413,8 +429,8 @@ Hosting and protection:
 - Ruleset switch: when a procedure needs a ruleset off, the owner turns off only that ruleset in the browser, makes the one change, and turns it straight back on. The lead agent then runs the ruleset check, and compares `git ls-remote --heads --tags origin` from before and after to confirm that only the intended branch or tag changed. Agents never turn a ruleset off or on.
 - `main` and `release/*` branches are in the branch ruleset: pull request required, squash as the only merge method, linear history, signed commits, no new `release/*` branches, no force pushes, no deletions. Required status checks are added to the ruleset in step 1.7, when CI exists.
 - All tags are in the tag ruleset, which blocks creating, moving and deleting them. Only the owner creates tags, using the release procedure under "Versions and releases".
-- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The owner's merge is the approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
-- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read only and without the Administration permission. Through the API, agents therefore cannot merge pull requests, change releases, create tags, bypass push protection, or change settings, rulesets or visibility. Auto-merge stays off. The owner keeps admin access in the browser.
+- While the owner is the only human, required approving reviews is set to 0, because GitHub does not let the author of a pull request approve it and every pull request is opened under the owner's account. The judge's PASS on the head commit takes the place of that approval. `.github/CODEOWNERS` names the owner for everything, and code owner review stays off while required approvals are 0. When a second maintainer joins (section 16), required approvals goes to 1 with CODEOWNERS review.
+- The agents' `gh` login uses a fine-grained token for this repository only, with Contents read and write and without the Administration permission. The lead agent needs write access to merge. The token cannot change settings, rulesets or visibility, and the rulesets refuse direct pushes to `main` and new tags whatever the token allows. The guard hook refuses releases, approvals and direct branch writes through `gh`. Auto-merge stays off. The owner keeps admin access in the browser.
 - Token renewal: before the token expires, the owner creates a new one in the browser with the same repository, permissions and a new expiry date, pastes it into `gh auth login --with-token` in their own terminal, and deletes the old one. The owner never uses the browser login of `gh` on the agents' machine, because it stores a full-access credential that agents could use. The lead agent then repeats the credential checks from step 1.5 (plan criterion 8).
 - Known limit: agents can also use the browser through the browser extension, where the owner is signed in as admin, and the token does not limit what is done there. Agents use the browser only when the owner asks for it in chat, and never open repository settings pages.
 - While the project has no outside contributors, GitHub's interaction limits restrict issues, comments and pull requests to repository collaborators. A limit lasts at most six months, so the owner renews it every six months.
@@ -439,8 +455,10 @@ Pull requests and merging:
 
 - Every step opens a draft pull request at stage D using the template in appendix C. Evidence collects in it as the step proceeds. Every required field is filled before stage H (review) starts.
 - Merge method: squash merge, with the pull request title and description as the commit message.
-- Only the owner merges. Agents never merge. `/ship` and `/steward` are instructed never to merge, and the owner still makes the merge.
-- Before merging, the owner checks that the pull request head is the commit the judge scored. The owner merges in the browser, after checking there that the head commit is the judged one, and reads the final commit message, the pull request title and description, before confirming. The agents' token cannot merge, so `gh pr merge` from the project's terminal is refused. There is no command line merge, because the login it needs would give agents the same access.
+- The lead agent merges, and helper agents never do. The owner merges what section 0.5 reserves. `/ship` and `/steward` are instructed never to merge.
+- Before merging, the lead agent checks that the judge returned PASS for the head commit and that the report is on the pull request, that no Critical or High finding is open, that every check is green, that the ruleset check passes, and that the title and description are ready to become the commit message. It then runs the command in ADR 0002, which fails if the head has moved. The guard hook allows only that command, only from the lead session, and only when no safety file changes.
+- For a merge that stays with the owner, the lead agent sends a summary and the same command. The owner runs it in their own prompt, or merges in the browser after checking that the head is the judged commit. The owner never signs in to `gh` with the browser login on the agents' machine.
+- A merged change that turns out to be wrong is undone with a revert pull request, which goes through the same checks.
 - After merge: delete the branch and worktree, confirm `main` CI is green, tick the step in the roadmap issue.
 
 Versions and releases:
@@ -461,7 +479,7 @@ A step is Ready when:
 
 - its prerequisites and the previous gate are passed
 - its design is approved (or it needs none, which the plan states)
-- its plan is approved by the owner
+- its plan is approved (stage C)
 - the test approach and acceptance criteria are written in the plan.
 
 A step is Done when:
@@ -469,9 +487,9 @@ A step is Done when:
 - every acceptance criterion in its plan is met with attached evidence
 - `just check` and CI are green
 - all mandatory reviews have no open Critical or High findings
-- the judge verdict is PASS, or CONDITIONAL PASS with every condition met
+- the judge verdict on the head commit is PASS
 - documentation is updated
-- the owner has merged the pull request.
+- the pull request is merged.
 
 ---
 
@@ -496,15 +514,15 @@ Stop if a prerequisite or gate is missing.
 6. If the step changes architecture, write an ADR.
 7. If the step touches cryptography or the protocol, `crypto-reviewer` reviews the design now, before any code.
 8. If the step changes a trust boundary, `security-auditor` writes the threat model update now and the lead agent commits it.
-9. Run `mattpocock-skills:grilling` on every ADR, every protocol or cryptography design, and any design the owner marks high risk. Optionally ask `mentor` for a second opinion.
-10. Owner approves the design.
+9. Run `mattpocock-skills:grilling` on every ADR, every protocol or cryptography design, and any design the owner marks high risk. The lead agent answers the questions and records the answers in the design. Only questions about a decision in section 0.5 go to the owner. A fresh subagent with the `mentor` skill then checks the answers.
+10. The lead agent approves the design and records why. The owner approves it if section 0.5 reserves the decision.
 
 Stop if design reviewers report a Critical or High issue that is not resolved in the design.
 
 #### Stage C: Plan
 
 11. Invoke `superpowers:writing-plans`. The `Plan` agent may draft. The plan (appendix B) lists tasks in order, the builder agent for each task, tests to write first, acceptance criteria, the reviews required in stage H, performance checks and documentation updates.
-12. Owner approves the plan.
+12. The lead agent checks the plan against the Definition of Ready (section 2.11) and approves it.
 
 #### Stage D: Isolate
 
@@ -564,7 +582,7 @@ Independence rules for every review:
 
 #### Stage I: Fix
 
-28. Invoke `superpowers:receiving-code-review`. Builders fix every Critical and High finding. Medium findings are fixed or recorded as issues with the owner's agreement. An unfixed security weakness is tracked privately instead (section 2.10). Low findings are optional.
+28. Invoke `superpowers:receiving-code-review`. Builders fix every Critical and High finding. Medium findings are fixed, or recorded as issues with a reason and a target step. An unfixed security weakness is tracked privately instead (section 2.10). Low findings are optional.
 29. Re-run stage G. Re-run every review that reported a fixed finding, so the original reviewer confirms the fix.
 
 Stop if a Critical or High finding cannot be fixed within the step. Escalate to the owner.
@@ -574,14 +592,14 @@ Stop if a Critical or High finding cannot be fixed within the step. Escalate to 
 30. Dispatch `development-judge` with: the plan and acceptance criteria, the diff, the CI results and other evidence from stage G, and every review report with its resolution.
 31. The judge scores the step with the rubric in appendix D and returns PASS, CONDITIONAL PASS, FAIL or NOT VERIFIED.
 
-Stop on FAIL or NOT VERIFIED. FAIL returns to the stage the judge names. NOT VERIFIED means evidence is missing: supply it and re-judge. Conditions of a CONDITIONAL PASS must be met, and confirmed by the judge, before merge.
+Stop on FAIL or NOT VERIFIED. FAIL returns to the stage the judge names. NOT VERIFIED means evidence is missing: supply it and re-judge. After a CONDITIONAL PASS, the judge confirms that every condition is met and returns PASS before the merge.
 
 #### Stage K: Merge
 
 32. Invoke `superpowers:finishing-a-development-branch`.
 33. Mark the pull request ready for review. No content changes are allowed after stage J. Any new commit, including one pushed by `/ship` or made while `/steward` handles comments, returns the step to stage G and needs the judge again. The owner may use `/steward` to watch CI.
 34. CI must pass on the final commit, and the lead agent runs the ruleset check (section 2.10).
-35. The lead agent gives the owner a short decision summary: what changed, evidence, open Medium issues, judge verdict. The owner merges.
+35. The lead agent merges as section 2.10 sets out, then sends the owner a short summary: what changed, evidence, open Medium issues, judge verdict. The owner merges instead if section 0.5 reserves the change.
 36. Post-merge: `main` CI green, branch and worktrees removed, step issue closed and roadmap updated by `voltagent-biz:project-manager`.
 
 ### 3.2 Steps that produce documents or carry out activities
@@ -592,7 +610,7 @@ This covers research, ADRs and specifications, spikes, legal and policy work, ex
 |---|---|---|
 | A Prepare | Yes | As in 3.1 |
 | B Design | When the step is itself a design | As in 3.1, including crypto and security review of designs |
-| C Plan | Yes, short form | Goal, deliverable, who does it, reviewers, acceptance criteria. Owner approves. |
+| C Plan | Yes, short form | Goal, deliverable, who does it, reviewers, acceptance criteria. Approved as in 3.1. |
 | D Isolate | Yes | Branch and draft pull request for the files the step produces (`docs/` or `spike/` branch) |
 | E Build | Adapted | Spikes follow `mattpocock-skills:prototype` with reproducible measurements. Activities follow their plan. No TDD requirement. |
 | F Document | Yes | The deliverable itself: document, report or evidence record |
@@ -600,7 +618,7 @@ This covers research, ADRs and specifications, spikes, legal and policy work, ex
 | H Review | Yes | The reviewers named in the step's table, under the same independence rules |
 | I Fix | Yes | As in 3.1 |
 | J Judge | Yes | Rubric categories that do not apply are marked N/A with a reason (appendix D) |
-| K Merge | Yes | Owner merges the documents |
+| K Merge | Yes | As in 3.1 |
 
 Evidence from activities outside the repository (penetration test reports, drill timings, beta metrics, store review results) is stored in `docs/evidence/`, or as a reference to a private location for confidential reports, so the judge and the owner can check it.
 
@@ -614,7 +632,7 @@ Evidence from activities outside the repository (penetration test reports, drill
 |---|---|---|
 | Critical | Exploitable security flaw, data loss, crash on untrusted input, licence violation, secret exposure | Blocks merge. Work on the step stops until fixed. Owner informed at once. |
 | High | Serious bug, security weakness, broken compatibility, budget breach | Blocks merge. |
-| Medium | Real defect with limited impact, maintainability problem | Fix in the step, or open an issue with owner agreement and a target step. An unfixed security weakness is tracked privately instead (section 2.10). |
+| Medium | Real defect with limited impact, maintainability problem | Fix in the step, or open an issue with a reason and a target step. An unfixed security weakness is tracked privately instead (section 2.10). |
 | Low | Minor issue, style | Optional. |
 | Info | Observation (the judge reports this as Note) | None. |
 
@@ -622,13 +640,13 @@ Evidence from activities outside the repository (penetration test reports, drill
 
 | Gate | Where | Passed when |
 |---|---|---|
-| Design gate | End of stage B | Owner approved, no open Critical or High design findings |
-| Plan gate | End of stage C | Owner approved |
+| Design gate | End of stage B | Approved (section 0.5), no open Critical or High design findings |
+| Plan gate | End of stage C | Approved by the lead agent |
 | Check gate | Stage G and CI | Every automated check green |
 | Review gate | End of stage I | No open Critical or High findings, all mandatory reviews done |
-| Judge gate | Stage J | PASS, or CONDITIONAL PASS with conditions met and confirmed |
-| Merge gate | Stage K | All above, CI green, owner merges |
-| Phase gate (G1 to G10) | End of each phase | Phase acceptance criteria met, gate record written, judge PASS on the phase (a CONDITIONAL PASS counts only after its conditions are met and the judge re-scores the phase as PASS), owner sign-off |
+| Judge gate | Stage J | PASS on the head commit. A CONDITIONAL PASS becomes a PASS once the judge has confirmed its conditions |
+| Merge gate | Stage K | All above, CI green, judge PASS on the head commit, merged as section 2.10 sets out |
+| Phase gate (G1 to G10) | End of each phase | Phase acceptance criteria met, gate record written, judge PASS on the phase (a CONDITIONAL PASS counts only after its conditions are met and the judge re-scores the phase as PASS), signed by the lead agent, or by the owner for G10 |
 | Release gate | Every release (section 4.5) | Release criteria met, release record written, judge PASS, owner sign-off |
 
 ### 4.3 Stop rules
@@ -665,21 +683,21 @@ Work across the whole project stops when:
 At the end of every phase:
 
 1. `voltagent-biz:project-manager` confirms every step is merged and lists any open Medium issues.
-2. `improve` runs a read-only audit of the whole codebase. Its findings are triaged by severity. The lead agent also lists the `shortcut:` markers and opens an issue for each one whose limit has been reached.
+2. `improve` runs a read-only audit of the whole codebase. Its findings are triaged by severity. The lead agent also lists the `shortcut:` markers and opens an issue for each one whose limit has been reached (section 1.7).
 3. `security-auditor` reviews the phase as a whole against the threat model.
 4. `architecture-reviewer` checks the phase against all ADRs, and the lead agent runs the ruleset check (section 2.10).
 5. `performance-analyst` runs the full benchmark suite and checks both the absolute budgets in section 2.8 and regressions against the last signed-off baseline.
 6. For Phases 3, 5, 7 and 8, the owner runs `/code-review ultra` on `main`.
 7. The lead agent writes `docs/gates/GN.md` with all evidence.
 8. `development-judge` evaluates the phase against its acceptance criteria.
-9. The owner signs the gate record.
+9. The lead agent signs the gate record and sends the owner a summary. The owner signs G10.
 10. After sign-off, `performance-analyst` produces the new baseline and the lead agent commits it. The next phase may start.
 
 ### 4.5 Release gate
 
 Every release (beta, stable or hotfix) passes this gate, recorded in `docs/gates/release-vX.Y.Z.md`:
 
-1. Every step in the release is merged with a judge PASS or a met CONDITIONAL PASS.
+1. Every step in the release is merged with a judge PASS.
 2. Section 4.4 steps 2 to 5 run on the release candidate.
 3. The owner runs `/code-review ultra` on the release commit. Critical and High findings are fixed.
 4. Compatibility tests against the previous release and upgrade tests pass (section 2.7).
@@ -713,7 +731,7 @@ Create the repository, project agents, hooks, protections, tooling, CI and templ
 
 ### Steps
 
-Steps 1.1 to 1.4 build the process tools themselves, so they run before branch protection exists and are reviewed by `development-judge` and, once created, the new reviewer agents. Steps 1.5 to 1.7 are bootstrap steps: they use section 3.1, but stages E and G use only the checks that exist at that point. Once step 1.7 lands, the gate-proof pull requests re-verify them. From step 1.8 onward every step uses section 3 in full.
+Steps 1.1 to 1.4 build the process tools themselves, so they run before branch protection exists and are reviewed by `development-judge` and, once created, the new reviewer agents. Steps 1.5 to 1.7 and 1.11 are bootstrap steps: they use section 3.1, but stages E and G use only the checks that exist at that point. Once step 1.7 lands, the gate-proof pull requests re-verify them. Every step from 1.8 to 1.10 and every later phase uses section 3 in full.
 
 | Step | Task | Builder | Skills | Reviewers |
 |---|---|---|---|---|
@@ -722,12 +740,12 @@ Steps 1.1 to 1.4 build the process tools themselves, so they run before branch p
 | 1.3 | Create the eleven project agents in `.claude/agents/` from the template in appendix A. | Lead agent | none | `development-judge` (each definition for clarity, safety and tool limits) |
 | 1.4 | Claude Code hooks: block direct pushes to `main` and force pushes, block writing files that look like secrets or keys, remind the agent to run `just check` before commits, and block `git push`, `git commit` and file-writing commands when the working directory is a review worktree (`.worktrees/review-*`). The step 1.4 commit is pushed before the push hook is switched on. | Lead agent | `update-config` | `security-auditor`, `development-judge` |
 | 1.5 | Repository protection: rulesets for `main`, `release/*` and all tags as in section 2.10, required approvals set to 0 while the owner is the only human, signed commits, CODEOWNERS (owner for everything). | `devops-engineer` | `devops-pro` | `security-auditor` |
-| 1.6 | Root Rust workspace (no crates yet), `rust-toolchain.toml`, pinned nightly for fuzzing and Miri, `justfile` with `check` and `check-all`, formatter and lint configuration, `deny.toml` with the licence policy, `gitleaks` configuration, pre-commit hooks. | `rust-core-engineer` | `superpowers:test-driven-development` (tests that `just check` fails on each planted violation) | Section 3.1 reviews, `ponytail:ponytail-review` |
+| 1.6 | Runs after step 1.11. `rust-toolchain.toml`, pinned nightly for fuzzing and Miri, `justfile` with `check` and `check-all`, formatter and lint configuration, `deny.toml` with the licence policy, `gitleaks` configuration, pre-commit hooks. | `rust-core-engineer` | `superpowers:test-driven-development` (tests that `just check` fails on each planted violation) | Section 3.1 reviews, `ponytail:ponytail-review` |
 | 1.7 | CI on GitHub Actions: `just check-all` on macOS, Windows and Linux runners, Semgrep, CodeQL where supported, `actionlint`, caching, required status checks added to the ruleset file. The owner applies them to the live ruleset (section 2.10) after each check has run once, with GitHub Actions as the expected source. Nightly workflow for advisories. | `devops-engineer` | `devops-pro` | `security-auditor` (workflow permissions, actions pinned to commit hashes, no secrets in logs or for fork pull requests) |
 | 1.8 | Templates: ADR, design spec, step plan (appendix B), gate record, release record, runbook, threat model, evidence record, pull request (appendix C), issue templates. | `voltagent-biz:technical-writer` | `humanizer` | `development-judge` |
 | 1.9 | Roadmap tracking: one GitHub issue per step for all phases (Phases 4 to 10 may start as one issue per step with a short description and are refined at the start of their phase), a project board with phase columns, labels for severity and area. The owner creates the board, because the agents' token cannot. Two dated issues cover renewals: the agents' token (expires 12 March 2027) and the interaction limit (expires 12 June 2027). | `voltagent-biz:project-manager` | none | `development-judge` (every step in this guide has an issue) |
 | 1.10 | Test machine inventory: self-hosted runners for capture and end-to-end tests (a Mac with Screen Recording granted, a Windows machine with a logged-in session). Hosted runners cannot grant macOS screen capture permission and may lack a desktop session on Windows. GitHub advises against self-hosted runners on public repositories, so no job that a pull request from a fork can start ever runs on them. The machines are isolated and hold no credentials beyond the runner's own. | `devops-engineer` | `devops-pro` | `security-auditor` (runner isolation, no production secrets on runners) |
-| 1.11 | Move the spike 1 link emulator into `tools/netem` as a small library with its own tests, so later phases share it. | `rust-core-engineer` | `superpowers:test-driven-development` | Section 3.1 reviews |
+| 1.11 | Runs before step 1.6, because the checks fail on a workspace with no crates. Create the root Rust workspace and move the spike 1 link emulator into `tools/netem` as a small library with its own tests, so later phases share it. | `rust-core-engineer` | `superpowers:test-driven-development` | Section 3.1 reviews |
 
 ### Testing
 
@@ -751,7 +769,7 @@ As in the steps table. Steps 1.5 onward also get the full section 3.1 reviews an
 
 ### Performance
 
-`just check-all` on the empty workspace completes in under 5 minutes in CI.
+`just check-all` on the workspace completes in under 5 minutes in CI.
 
 ### Architecture and maintainability
 
@@ -774,7 +792,7 @@ Steps 1.1 to 1.4 are committed directly to `main` before protection exists, each
 - Hooks work.
 - Templates exist and every step in this guide has an issue.
 - Self-hosted runner plan documented.
-- `development-judge` PASS on the phase. Owner signs G1.
+- `development-judge` PASS on the phase. The lead agent signs G1.
 
 ---
 
@@ -849,7 +867,7 @@ Spikes on `spike/` branches, merged only as documents and spike folders. Specifi
 - Threat model v1 and protocol specification v1 approved, no open Critical or High findings.
 - Apple entitlement request submitted (outcome may still be pending).
 - Legal questions sent to a lawyer.
-- `development-judge` PASS. Owner signs G2.
+- `development-judge` PASS. The lead agent signs G2.
 
 Stop the project and re-plan with `mentor` and `voltagent-biz:product-manager` if a spike shows a budget cannot be met on any available approach.
 
@@ -924,7 +942,7 @@ Standard (section 2.10). One branch and pull request per step. Protocol changes 
 - Network emulation suite meets the software-encoding budgets on all profiles, including the 256 kbit/s profile with no keyframe loops.
 - `/code-review ultra` on `main` run by the owner, Critical and High findings fixed.
 - `improve` audit triaged.
-- `development-judge` PASS. Owner signs G3.
+- `development-judge` PASS. The lead agent signs G3.
 
 ---
 
@@ -994,7 +1012,7 @@ Infrastructure changes go through pull requests like code. Staging deploys only 
 - Signed development builds produced by CI.
 - Two core peers complete sessions through staging, direct and through TURN, including over TLS on port 443.
 - ASVS checklist and dynamic scan with no open Critical or High findings.
-- `development-judge` PASS. Owner signs G4.
+- `development-judge` PASS. The lead agent signs G4.
 
 ---
 
@@ -1065,7 +1083,7 @@ Standard (section 2.10). Platform code and its core changes go in the same pull 
 - Unattended access works on both platforms after reboot, including the login screen.
 - Privilege review has no open Critical or High findings.
 - `/code-review ultra` run by the owner, findings fixed.
-- `development-judge` PASS. Owner signs G5.
+- `development-judge` PASS. The lead agent signs G5.
 
 ---
 
@@ -1130,7 +1148,7 @@ Standard (section 2.10). Generated binding code is committed together with the c
 - All controller flows pass end-to-end on all four platforms.
 - `ux-critic` score of at least 8 out of 10 on each main screen (connect, remote view, file transfer, device list, sign-in, host approval, settings), and no accessibility blocker.
 - Usability test: at least four of five participants complete a first connection without help.
-- `development-judge` PASS. Owner signs G6.
+- `development-judge` PASS. The lead agent signs G6.
 
 ---
 
@@ -1181,7 +1199,7 @@ Test reports in `docs/test-reports/`, known limitations list, gate record G7.
 - At least 98% of session attempts across all test networks connect (directly or through a relay) within 10 seconds. The remaining attempts fail with a clear error message, never a hang.
 - No open Critical or High findings.
 - `/code-review ultra` run by the owner, findings fixed.
-- `development-judge` PASS. Owner signs G7.
+- `development-judge` PASS. The lead agent signs G7.
 
 ---
 
@@ -1245,7 +1263,7 @@ Standard. Confidential reports are referenced from `docs/evidence/` and kept out
 - Bill of materials, licence notices and signing setup complete.
 - Privacy policy, terms and impact assessment approved by a lawyer.
 - `/code-review ultra` run by the owner, findings fixed.
-- `development-judge` PASS. Owner signs G8.
+- `development-judge` PASS. The lead agent signs G8.
 
 ---
 
@@ -1312,7 +1330,7 @@ Standard. Production deploys only from tagged commits on `main` or `release/*` t
 - Capacity, disaster recovery and rollback drills passed and recorded.
 - Telemetry changes covered by the updated impact assessment and privacy policy, re-approved by the lawyer.
 - Apps approved for external beta testing: TestFlight external testing (which needs Apple's beta review) and a Google Play closed testing track (which goes through Play review).
-- `development-judge` PASS. Owner signs G9.
+- `development-judge` PASS. The lead agent signs G9.
 
 ---
 
@@ -1430,7 +1448,7 @@ When contractors join:
 3. Onboarding: `understand-anything:understand-onboard` produces a guided tour of the codebase. They read this guide, the architecture specification and the threat model.
 4. Ownership: CODEOWNERS gains their area. Pull requests in their area need their approval as well as the agent reviews and judge.
 5. Human review is added as stage R0 before the agent reviews. Agent reviews and the judge stay mandatory.
-6. Contractors follow the same stop rules. The owner still merges until a second maintainer is formally appointed.
+6. Contractors follow the same stop rules. Merging stays as section 2.10 sets out until a second maintainer is formally appointed.
 
 ---
 
