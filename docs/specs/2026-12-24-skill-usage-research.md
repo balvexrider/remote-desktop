@@ -17,6 +17,8 @@ Date: 24 December 2026. The rules that follow from this research are in section 
 - The planning skill asks for decisions: signatures, test names and assertions, and exact values. A plan longer than the code it describes has written the code instead ([skill](https://github.com/obra/superpowers/blob/main/skills/writing-plans/SKILL.md)).
 - The author reports that giving reviewers a prepared diff file cut token use and time by about 10%, and that merging two reviewers into one cut both by about 15%. The author also says the process is slower and costs more by design ([Superpowers 6](https://blog.fsck.com/2026/06/15/Superpowers-6/)).
 - The author found that reviewers given only the diff, without the task brief, still gave confident verdicts on the spec (same post).
+- A hook loads the pack's starting instructions at the beginning of every session ([source](https://github.com/obra/superpowers/blob/main/hooks/hooks.json)).
+- The optional visual companion loads a logo from the vendor's website, which reveals the installed version. `SUPERPOWERS_DISABLE_TELEMETRY` turns this off ([readme](https://github.com/obra/superpowers/blob/main/README.md#visual-companion-telemetry)).
 - On X, [Liran Tal](https://x.com/liran_tal/status/2111986582584754339) likes the pack but calls it "incredibly slow and costly". [Mnimiy](https://x.com/Mnilax/status/2051701429987897712) reports that 20 minutes of brainstorming saved three hours of rework. These are single accounts.
 
 ## Ponytail
@@ -33,6 +35,7 @@ Date: 24 December 2026. The rules that follow from this research are in section 
 - On X, [Mnimiy](https://x.com/Mnilax/status/2051701429987897712) advises skipping it once a design system exists, and using one skill to create and another to audit.
 - Local test on version 2.5.0: the query "remote desktop utility tool secure" returned a web landing page layout ("Hero > Features > CTA"), a Google Fonts web import and browser hover rules.
 - Local test on version 2.5.0: the Flutter search recommended `MediaQuery.textScaleFactor`, which the Flutter 3.24.5 source marks as deprecated. The [current data](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/blob/main/src/ui-ux-pro-max/data/stacks/flutter.csv) recommends `MediaQuery.textScalerOf`.
+- Local test on version 2.5.0: running `--persist` a second time replaced an edited `MASTER.md` without a warning, and there is no `--force` option. Later versions leave an existing file alone unless `--force` is passed.
 - The search scripts import no network library.
 
 ## Conflicts with this project's rules
@@ -41,11 +44,12 @@ Date: 24 December 2026. The rules that follow from this research are in section 
 |---|---|
 | Superpowers saves specs and plans under `docs/superpowers/` | `docs/specs/` and `docs/plans/` (guide section 2.9) |
 | Superpowers settles most conflicts itself and stops for four reasons only | Eleven stop rules (section 4.3) |
+| Superpowers allows five rounds of fixes, then may carry a finding forward | Work stops after three failed fixes, or while a High finding is open (section 4.3) |
 | Superpowers gives the task reviewer the builder's report | Reviewers never receive the builder's summary (section 3.1, stage H) |
 | Superpowers offers to merge locally | Only the owner merges (section 2.10) |
 | Ponytail asks for one small check on new logic | Test first, with coverage thresholds (sections 2.7 and 3.1) |
 | Ponytail asks every agent for short replies | Reviews need severity, location, scenario and evidence (appendix A) |
-| `/ponytail-task-to-pr` goes from task to pull request by itself | Every stage in section 3.1 applies |
+| `/ponytail-task-to-pr` has its own shorter path from task to pull request | Every stage in section 3.1 applies |
 | UI UX Pro Max suggests web fonts | Dependencies need a licence check (section 2.5) |
 
 ## Limits

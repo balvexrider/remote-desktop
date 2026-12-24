@@ -18,7 +18,7 @@ Agents use Superpowers, Ponytail and UI UX Pro Max in one consistent way that ke
 |---|---|---|
 | 1 | Research the three packs in their repositories and on X, and test the installed copies | Lead |
 | 2 | Write section 1.7 and update the guide sections that refer to these skills | Lead |
-| 3 | Update the three interface builder definitions and the agent instructions file | Lead |
+| 3 | Update the agent definitions, their template and the agent instructions file | Lead |
 | 4 | Review for consistency with the rest of the guide | `development-judge` |
 | 5 | Approve and merge | Owner |
 

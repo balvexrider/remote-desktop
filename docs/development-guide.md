@@ -218,17 +218,20 @@ When instructions differ, follow them in this order: the owner, `CLAUDE.md`, thi
 | H Review | `superpowers:requesting-code-review` | `ponytail:ponytail-review` | Not used. `ux-critic` reviews screens, so the skill that suggested a design does not judge it |
 | K Merge | `superpowers:finishing-a-development-branch` | | |
 
+The other stages use the skills section 3.1 names for them.
+
 Superpowers:
 
 - Save designs in `docs/specs/` and plans in `docs/plans/`, not in the skill's own folders.
-- A small change may have a short design and plan. The owner still approves both.
+- A small change may have a short plan, and a short design when it needs one. The owner still approves them.
 - A plan records decisions: files, signatures, test names with their assertions, exact values and acceptance criteria. Leave function bodies out unless the algorithm itself is the decision.
-- Use `superpowers:subagent-driven-development` when a plan has several independent tasks, or touches cryptography, authentication, privileges or untrusted input. Use `superpowers:executing-plans` for small or tightly linked work.
+- Use `superpowers:subagent-driven-development` when a plan has several independent tasks, or touches cryptography, authentication, privileges or untrusted input. For other small or tightly linked work, use `superpowers:executing-plans`.
 - Run one builder at a time in a worktree. Give each builder its task brief as a file, with every requirement written down.
-- Name the model for every agent. Clear, mechanical tasks can use a small model. Reviewers use a mid-tier model or better. Design work, `security-auditor`, `crypto-reviewer`, `development-judge` and every `code-review` at `max` use the most capable model available.
+- Name the model for every agent. Clear, mechanical tasks can use a small model. Reviewers use a mid-tier model or better. Design work, `security-auditor`, `crypto-reviewer`, `development-judge`, the `security-review` skill and `code-review` at `xhigh` or `max` use the most capable model available.
 - The skill settles most open questions itself and carries on. Here it may do that only for choices inside the approved plan, and it records each one in the pull request. Every stop rule in section 4.3 still stops the work.
-- The skill's review of each task happens during stage E. That reviewer sees the builder's report, so its result never counts as a stage H review. R1 takes the place of the skill's final whole-branch review.
-- Findings left open during stage E go into the pull request and the stage H findings list.
+- The skill checks each task during stage E and gives that reviewer the builder's report. Here the reviewer gets the task brief, the diff, and the test commands with their output, and never the report. It works in a review worktree like any other reviewer.
+- The task check never counts as a stage H review. R1 takes the place of the skill's final whole-branch review.
+- Treat the skill's Important findings as High. Stop after three failed fixes, where the skill allows five. Only Medium and Low findings may stay open at the end of stage E, and they go into the pull request and the stage H findings list.
 - When finishing a branch, choose the pull request or keep the branch. Never choose the local merge. Never delete uncommitted files without the owner's answer about those files.
 - The optional visual companion loads a logo from the vendor's website, which reveals the version in use. Set `SUPERPOWERS_DISABLE_TELEMETRY=1` before using it.
 
@@ -238,14 +241,14 @@ Ponytail:
 - The ruleset reaches every agent through a hook. Its rules on short replies do not apply to reviewers or the judge, who report every finding in the format their definition sets.
 - Its "one small test" is a minimum. Test-first work and the coverage thresholds in section 2.7 still apply.
 - Builders list anything they skipped. If the approved plan asked for it, the task is not finished.
-- Mark a deliberate shortcut with `shortcut: <the limit>, <when to upgrade>`. Never put a tool's name in a code comment. Each phase gate lists the markers with `git grep -n 'shortcut:'` and opens an issue for each one whose limit has been reached.
+- Mark a deliberate shortcut with `shortcut: <the limit>, <when to upgrade>`. Never use the skill's name in the marker. Each phase gate lists the markers with `git grep -n 'shortcut:' -- ':!docs'` and opens an issue for each one whose limit has been reached.
 - `ponytail:ponytail-review` never replaces R1 or the security review. Version 4 looks only for excess code. Version 5 also reports bugs, risks and missing tests, and those findings get a severity from section 4.1 like any other.
-- `/ponytail-task-to-pr` is not used. It publishes reviews on GitHub and skips the design, plan and judge stages.
+- `/ponytail-task-to-pr` is not used. It publishes reviews on GitHub and skips this guide's design, plan approval and judge stages.
 
 UI UX Pro Max:
 
-- In step 2.8 the lead agent generates one design system with `--design-system --persist -p remote-desktop --output-dir docs`. The result is a draft. The lead agent removes web-only advice such as landing page sections, hover rules and web font imports, and the owner approves the rest with the design.
-- After approval, `docs/design-system/remote-desktop/MASTER.md` is the source for colour, type and spacing. Builders read it before each screen, and a file in `pages/` may override it for one screen. Never regenerate it with `--force` unless the owner asks.
+- In step 2.8 the lead agent generates one design system with `--design-system --persist -p remote-desktop --output-dir <path>`, where the path is the full path of the `docs` folder in its worktree. The result is a draft. The lead agent removes web-only advice such as landing page sections, hover rules and web font imports, and the owner approves the rest with the design.
+- After approval, `docs/design-system/remote-desktop/MASTER.md` is the source for colour, type and spacing. Builders read it before each screen, and a file in `pages/` may override it for one screen. After approval, never run `--persist` again unless the owner asks, because version 2.5.0 overwrites `MASTER.md` without warning. Write page files by hand.
 - Native conventions win over its suggestions: `apple-design` on macOS and iOS, `android-senior` on Android, and `mobile-uiux-senior` for mobile flows.
 - Search for one thing at a time in two to five words, and name the `--domain` or `--stack`. Retry once. If nothing fits, say so and do not present general advice as a match.
 - Check any API it names against the platform's current documentation.
@@ -1424,7 +1427,7 @@ tools: <Builders: Read, Write, Edit, Grep, Glob, Bash, Skill. Reviewers: Read, G
 
 You are <role> for the remote desktop project.
 
-Before starting, read docs/development-guide.md sections 2 and 3, and the ADRs and specs
+Before starting, read docs/development-guide.md sections 1.7, 2 and 3, and the ADRs and specs
 named in your task.
 
 Responsibilities:

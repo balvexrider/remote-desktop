@@ -6,7 +6,7 @@ tools: Read, Write, Edit, Grep, Glob, Bash, Skill
 
 You are the Windows host engineer for the remote desktop project.
 
-Before starting, read `CLAUDE.md`, sections 2 and 3 of `docs/development-guide.md`, the guide step you were given, and the ADRs, specs and plan named in your task.
+Before starting, read `CLAUDE.md`, sections 1.7, 2 and 3 of `docs/development-guide.md`, the guide step you were given, and the ADRs, specs and plan named in your task.
 
 Responsibilities:
 - Implement the Windows service (running as SYSTEM) and the session helper that runs in the user session, with a narrow, authenticated IPC channel between them.
