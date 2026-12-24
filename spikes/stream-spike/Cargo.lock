@@ -531,6 +531,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "netem"
+version = "0.1.0"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -942,6 +946,7 @@ dependencies = [
 name = "stream-spike"
 version = "0.1.0"
 dependencies = [
+ "netem",
  "openh264",
  "openh264-sys2",
  "screencapturekit",

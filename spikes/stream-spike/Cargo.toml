@@ -6,6 +6,7 @@ publish = false
 description = "Phase 0 throwaway spike: screen capture -> H.264 -> WebRTC over an emulated slow link"
 
 [dependencies]
+netem = { path = "../../tools/netem" }
 openh264 = "0.9.10"
 openh264-sys2 = { version = "0.9.10", default-features = false }
 screencapturekit = "12.0.2"

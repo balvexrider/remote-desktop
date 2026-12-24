@@ -9,13 +9,14 @@
 //! Usage: stream-spike [lan|broadband|slow|very-slow] [screen|synthetic] [seconds]
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use netem::{Counters, Link, Shaper, relay};
 use openh264::OpenH264API;
 use openh264::decoder::Decoder;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType};
@@ -30,79 +31,6 @@ use str0m::{Candidate, Event, Input, Output, Rtc};
 const W: usize = 1920;
 const H: usize = 1080;
 const MAX_FPS: u64 = 30;
-
-// ---------- link emulation ----------
-
-#[derive(Clone, Copy)]
-struct Link {
-    name: &'static str,
-    bps: Option<u64>,
-    one_way: Duration,
-    loss: f64,
-    queue: Duration,
-}
-
-fn link(name: &str) -> Link {
-    let ms = Duration::from_millis;
-    match name {
-        "lan" => Link { name: "lan", bps: None, one_way: ms(1), loss: 0.0, queue: ms(50) },
-        "broadband" => Link { name: "broadband", bps: Some(5_000_000), one_way: ms(15), loss: 0.001, queue: ms(100) },
-        "slow" => Link { name: "slow", bps: Some(1_000_000), one_way: ms(40), loss: 0.005, queue: ms(200) },
-        "very-slow" => Link { name: "very-slow", bps: Some(256_000), one_way: ms(150), loss: 0.01, queue: ms(400) },
-        other => panic!("unknown link profile {other}"),
-    }
-}
-
-#[derive(Default)]
-struct LinkStats {
-    bytes: AtomicU64,
-    lost: AtomicU64,
-    overflow: AtomicU64,
-}
-
-/// One direction of the emulated link: packets arriving on `inp` leave from `out` to `to`.
-fn run_link(inp: UdpSocket, out: UdpSocket, to: Arc<Mutex<Option<SocketAddr>>>, l: Link, stats: Arc<LinkStats>, seed: u64) {
-    let (tx, rx) = sync_channel::<(Instant, Vec<u8>)>(100_000);
-    let to2 = to.clone();
-    thread::spawn(move || {
-        for (release, pkt) in rx {
-            let now = Instant::now();
-            if release > now {
-                thread::sleep(release - now);
-            }
-            if let Some(dst) = *to2.lock().unwrap() {
-                let _ = out.send_to(&pkt, dst);
-            }
-        }
-    });
-    let mut rng = seed;
-    let mut next_free = Instant::now();
-    let mut buf = [0u8; 2000];
-    loop {
-        let Ok((n, _)) = inp.recv_from(&mut buf) else { continue };
-        let now = Instant::now();
-        // xorshift64: good enough for loss decisions
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        if (rng as f64 / u64::MAX as f64) < l.loss {
-            stats.lost.fetch_add(1, Relaxed);
-            continue;
-        }
-        let start = next_free.max(now);
-        if let Some(bps) = l.bps {
-            if start - now > l.queue {
-                stats.overflow.fetch_add(1, Relaxed);
-                continue;
-            }
-            next_free = start + Duration::from_secs_f64((n as f64 + 28.0) * 8.0 / bps as f64);
-        } else {
-            next_free = now;
-        }
-        stats.bytes.fetch_add(n as u64, Relaxed);
-        let _ = tx.send((next_free + l.one_way, buf[..n].to_vec()));
-    }
-}
 
 // ---------- frame sources ----------
 
@@ -487,7 +415,8 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let l = link(args.get(1).map_or("slow", |s| s.as_str()));
+    let link_name = args.get(1).map_or("slow", |s| s.as_str());
+    let l = Link::profile(link_name).unwrap_or_else(|| panic!("unknown link profile {link_name}"));
     let source = args.get(2).map_or("synthetic", |s| s.as_str()).to_string();
     let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20);
 
@@ -499,15 +428,14 @@ fn main() {
     let (link_h_addr, link_v_addr) = (link_h.local_addr().unwrap(), link_v.local_addr().unwrap());
 
     // host -> link_h ==(emulated)==> link_v -> viewer, and back.
-    let down = Arc::new(LinkStats::default());
-    let up = Arc::new(LinkStats::default());
-    let to_view = Arc::new(Mutex::new(Some(view_addr)));
-    let to_host = Arc::new(Mutex::new(Some(host_addr)));
+    let down = Arc::new(Counters::default());
+    let up = Arc::new(Counters::default());
     {
-        let (a, b, d) = (link_h.try_clone().unwrap(), link_v.try_clone().unwrap(), down.clone());
-        thread::spawn(move || run_link(a, b, to_view, l, d, 0x9E37_79B9_7F4A_7C15));
-        let (a, b, u) = (link_v, link_h, up.clone());
-        thread::spawn(move || run_link(a, b, to_host, l, u, 0xD1B5_4A32_D192_ED03));
+        let shaper = |seed| Shaper::new(l, seed, Instant::now()).unwrap();
+        let (a, b, d, s) = (link_h.try_clone().unwrap(), link_v.try_clone().unwrap(), down.clone(), shaper(0x9E37_79B9_7F4A_7C15));
+        thread::spawn(move || relay(&a, &b, view_addr, s, &d, &AtomicBool::new(false)).unwrap());
+        let (a, b, u, s) = (link_v, link_h, up.clone(), shaper(0xD1B5_4A32_D192_ED03));
+        thread::spawn(move || relay(&a, &b, host_addr, s, &u, &AtomicBool::new(false)).unwrap());
     }
 
     let now = Instant::now();
@@ -554,7 +482,7 @@ fn main() {
         None
     };
 
-    println!("link={} source={} {}x{} for {}s", l.name, source, W, H, secs);
+    println!("link={} source={} {}x{} for {}s", link_name, source, W, H, secs);
     println!(" t | est kbit/s | sent kbit/s | fps cap | res  | enc in/out | enc kbit/s | enc ms | fps rx | p50 ms | p95 ms | lost | q-drop | kf");
     let (mut p_in, mut p_out, mut p_eb, mut p_us) = (0, 0, 0, 0);
     let mut prev_bytes = 0;
@@ -589,14 +517,14 @@ fn main() {
     }
     let v = vs.lock().unwrap();
     let total_bytes = down.bytes.load(Relaxed);
-    println!("--- summary ({}, {})", l.name, source);
+    println!("--- summary ({}, {})", link_name, source);
     println!("decoded frames: {} ({:.1} fps avg)", v.decoded, v.decoded as f64 / secs as f64);
     println!(
         "latency capture->decoded: p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms (link one-way delay {} ms)",
         pct(&mut all_lat, 0.5),
         pct(&mut all_lat, 0.95),
         pct(&mut all_lat, 1.0),
-        l.one_way.as_millis()
+        l.one_way_delay.as_millis()
     );
     println!("avg downstream: {} kbit/s, upstream: {} kbit/s", total_bytes * 8 / 1000 / secs, up.bytes.load(Relaxed) * 8 / 1000 / secs);
     println!(

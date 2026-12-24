@@ -26,6 +26,8 @@ cargo build --release
 | slow | 1 Mbit/s | 40 ms | 0.5% | 200 ms |
 | very-slow | 256 kbit/s | 150 ms | 1% | 400 ms |
 
+The link emulator and these profiles now live in the shared library [`tools/netem`](../../tools/netem/src/lib.rs).
+
 Raw output of every run is in `results/`.
 
 ## Results
