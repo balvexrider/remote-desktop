@@ -4,7 +4,8 @@
 //! passes the time in, so tests of it are exact and never sleep. [`relay`] runs real UDP packets
 //! through a shaper.
 //!
-//! Use this crate only as a development dependency or from test tools, never in a product.
+//! Other crates may use this crate only as a development dependency, and a test enforces that.
+//! Tools that need it at run time belong in this package, as an example or a binary.
 //!
 //! ```
 //! use netem::{Decision, Link, Shaper};

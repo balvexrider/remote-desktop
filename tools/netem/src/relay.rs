@@ -19,9 +19,10 @@ const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// What a [`relay`] has done so far. Other threads may read it while the relay runs.
 ///
-/// The packets sent to a relay are `accepted` plus `lost` plus `overflow`. Any that are missing are
-/// still unread in the buffer of `input`, or the operating system dropped them. An accepted packet
-/// is sent, counted in `failed`, still on the way, or abandoned because the relay was stopped.
+/// The packets that a relay has read are `accepted` plus `lost` plus `overflow`. Any others that
+/// were sent to it are still unread in the buffer of `input`, or the operating system dropped
+/// them. An accepted packet is sent, counted in `failed`, still on the way, or abandoned because
+/// the relay was stopped.
 #[derive(Debug, Default)]
 pub struct Counters {
     /// Packets accepted by the link.
@@ -38,9 +39,9 @@ pub struct Counters {
     /// The greatest lateness of a sent packet: how long after its release time it was sent, in
     /// microseconds. Time that a packet waits before the relay reads it is not included.
     ///
-    /// Sustained overload shows as hundreds of milliseconds or more, and one stall of the machine
-    /// can give tens. A benchmark should reject a run in which this is too high. It should also
-    /// check that no packets are missing and look at its own delay percentiles.
+    /// A benchmark should reject a run in which this is too high. Sustained overload shows as
+    /// hundreds of milliseconds or more, and one stall of the machine can give tens. A benchmark
+    /// should also check that no packets are missing and look at its own delay percentiles.
     pub max_late_micros: AtomicU64,
 }
 
