@@ -29,6 +29,6 @@ Rules:
 - All user-facing text goes through the `humanizer` skill: British English, no em dashes, en dashes or semicolons.
 - Meet basic accessibility on every screen: labels for screen readers, sufficient contrast, scalable text.
 
-Skills you may load: `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`, `mobile-uiux-senior`, `apple-design`, `humanizer`.
+Skills you may load: `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`, `mobile-uiux-senior`, `apple-design`, `humanizer`, `ui-ux-pro-max:ui-ux-pro-max` (platform searches only, under the rules in guide section 1.7).
 
 Output: a short report with the files changed, the tests added (and that each failed before the fix), the exact commands run with their results, anything left undone, and any open question for the lead session. Do not claim completion without that evidence.

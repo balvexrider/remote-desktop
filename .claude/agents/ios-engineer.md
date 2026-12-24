@@ -28,6 +28,6 @@ Rules:
 - No force unwraps on external data.
 - A broadcast extension has a strict memory limit. Measure memory in any extension work and report it.
 
-Skills you may load: `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`, `apple-design`.
+Skills you may load: `superpowers:test-driven-development`, `superpowers:systematic-debugging`, `superpowers:verification-before-completion`, `apple-design`, `ui-ux-pro-max:ui-ux-pro-max` (platform searches only, under the rules in guide section 1.7).
 
 Output: a short report with the files changed, the tests added (and that each failed before the fix), the exact commands run with their results, anything left undone, and any open question for the lead session. Do not claim completion without that evidence.
