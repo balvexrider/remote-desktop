@@ -149,7 +149,7 @@ WRAPPER_VALUE_OPTS = {  # commands and zsh keywords that run another command, an
     "xcrun": {"--sdk", "--toolchain"},
     "arch": {"-arch", "-e", "-d"},
 }
-GNU_TOOLS = WRITERS | set(WRAPPER_VALUE_OPTS) | {"sed", "find", "xargs", "env", "awk"}
+GNU_TOOLS = WRITERS - {"unzip"} | set(WRAPPER_VALUE_OPTS) | {"sed", "find", "xargs", "env", "awk"}  # gunzip is a tool of its own
 RUNNERS = {"watch", "flock", "ssh", "tmux", "launchctl", "osascript", "parallel"}  # take a command in forms of their own
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 SETS_VARIABLES = {"for", "foreach", "select", "read", "unset", "local", "typeset", "declare", "readonly", "integer", "float", "printf", "print",
@@ -872,6 +872,9 @@ def http_reads(args):
 OUTPUT_OPTION = {"curl": re.compile(r"(?:--output(?:-dir)?=?|-[a-zA-Z0-9#]*?o)(.*)"),
                  "wget": re.compile(r"(?:--output-document=?|--directory-prefix=?|-[a-zA-Z0-9]*?[OP])(.*)")}
 OWN_NAME = re.compile(r"--remote-n|--output-doc|-[a-zA-Z0-9#]*O")  # curl saves under the name in the address with -O, wget without it
+TAKES_VALUE = {cmd: re.compile(  # the word after such an option is its value, not an address
+    r"--(?!no-)[a-z-]*(?:cert|certificate|key|file|path|header|cookie|config|output|form|data(?:-[a-z]+)*)$"
+    rf"|-[^-{letters}]*[{letters}]$") for cmd, letters in {"curl": "AbcCdDeEFHKmoPQrtTuUwxXyYz", "wget": "aABDeiIlOoPQRtTUwX"}.items()}
 TARGET_OPTION = re.compile(r"(?:--t[a-z-]*(?:=|$)|-[A-Za-z]*?t)(.*)")  # -t DIR, -rt DIR, -tDIR and --target-dir=DIR
 INLINE_FLAGS = {"python3": "c", "python": "c", "node": "e", "ruby": "e", "perl": "eE"}
 
@@ -1144,7 +1147,7 @@ def unwrap(words, cwd, env, results, depth):
         elif w == "xargs":
             words = words[1:]
             while words and words[0].startswith("-"):
-                words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s") else words[1:]
+                words = words[2:] if words[0] in ("-n", "-I", "-P", "-L", "-E", "-d", "-s", "-a") else words[1:]
             words = unwrap(words, cwd, env, results, depth)
             if words and command_name(words[0]) == "git" and "push" in words:
                 raise Deny("`xargs git push` is not allowed: the target branch cannot be checked.")
@@ -1393,10 +1396,9 @@ def check_words(words, targets, cwd, env, results, depth):
             outs += [m.group(1) or after for m, after in found if m]
             if any(OWN_NAME.match(a) for a in args) == (cmd == "curl"):  # saved under the name in the address
                 for a, before in zip(args, [""] + args):
-                    name = os.path.basename(re.split(r"[?#]", a)[0].rstrip("/"))
-                    address = "://" in a or "$" in name or not a.startswith("-") and (not before.startswith("-") or OWN_NAME.match(before))
-                    if address:
-                        outs.append("settings.json" if "$" in name else name)  # a name that is not known could be any name
+                    if not a.startswith("-") and not TAKES_VALUE[cmd].match(before):
+                        name = os.path.basename(re.split(r"[?#]", a)[0].rstrip("/"))
+                        outs += [name, "settings.json"] if "$" in name else [name]  # a name that is not known could be any name
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
     if cmd == "patch" and beside_guard(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):

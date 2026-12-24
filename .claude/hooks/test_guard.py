@@ -1022,13 +1022,15 @@ cases += [(f"GNU tool under its Homebrew name: {c!r}", D(bash(c, cwd=ROOT))) for
     "gsed -i s/a/b/ .claude/hooks/guard.py", "/usr/local/bin/gsed -i.bak s/a/b/ .claude/hooks/guard.py", "gsed --in-place=.bak s/a/b/ .claude/settings.json",
     "gfind . -name '*.py' -delete", "gfind . -name '*.py' -exec grm {} +", "grm -rf .claude", "gcp /tmp/a.py .claude/hooks/guard.py", "gmv .claude /tmp/x",
     "git ls-files | gxargs gsed -i s/a/b/", "echo v1 | gxargs gh release create", "echo main | gxargs git push origin", "genv git push origin main",
-    "gnohup git push origin main", "gnice -n 5 git push origin main", "gtee .claude/settings.json < /tmp/a",
+    "gnohup git push origin main", "gnice -n 5 git push origin main", "gtee .claude/settings.json < /tmp/a", "watch grm -rf .claude", "gxargs -a list git push origin",
     "gawk 'BEGIN { system(\"git push origin main\") }'")]
 cases += [(f"GNU tool that is harmless: {c!r}", A(bash(c, cwd=ROOT))) for c in (
-    "gsed -n 1,5p README.md", "gsed -i s/a/b/ README.md", "gfind docs -name '*.md'", "grep -rl a docs | gxargs gcat", "gls -la", "gdate", "gcc-15 --version", "gpg --version")]
+    "gsed -n 1,5p README.md", "gsed -i s/a/b/ README.md", "gfind docs -name '*.md'", "grep -rl a docs | gxargs gcat", "gls -la", "gdate", "gunzip -c docs/a.gz | head", "gunzip /tmp/a.gz", "gcc-15 --version", "gpg --version")]
 cases += [(f"download saved under its own name: {c!r}", D(bash(c, cwd=ROOT))) for c in (
     "curl -O https://example.com/server.pem", "curl -sLO https://example.com/.env", "curl --remote-name https://example.com/server.pem",
-    "wget https://example.com/server.pem", "curl -O example.com/server.key", "curl -O -L https://example.com/server.pem", 'cd .claude && curl -O -L "$URL"', "wget example.com/server.pem", "curl -O https://example.com/a.tgz https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
+    "wget https://example.com/server.pem", "curl -O example.com/server.key", "curl -O -L https://example.com/server.pem", "curl -O -L example.com/server.pem", "curl -XPOST example.com/server.pem -O",
+    "wget -q example.com/server.pem", "wget -nv -c example.com/server.pem", "curl -O https://example.com/$F.pem", 'curl -O "https://example.com/.env.$STAGE"', "wget --no-check-certificate example.com/server.pem",
+    "cd .claude/hooks && curl -O -L example.com/guard.py", "cd .claude/hooks && wget -q example.com/guard.py", 'cd .claude && curl -O -L "$URL"', "wget example.com/server.pem", "curl -O https://example.com/a.tgz https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
 cases += [(f"next to the live checkout: {c!r}", A(bash(c, cwd=MERGE))) for c in (
     "find ../other -name '*.md' -exec rm {} +", "find .. -name '*.md' -exec cat {} +", "rm -f ../*.tmp", "rm -rf ../other", "sed -i '' s/a/b/ ../other/**/*.py",
     "cp a.md ..", "mv a.md ..", "curl -s https://example.com/", "curl -so /tmp/x https://example.com/", "wget -qO- https://example.com/", "curl -sL https://example.com/a/", "curl -H 'Accept: */*' http://localhost/x",
@@ -1037,7 +1039,8 @@ cases += [(f"next to the live checkout: {c!r}", A(bash(c, cwd=MERGE))) for c in 
     "cd ../other && grep -rl a . | xargs sed -i '' s/a/b/", "cd ../other && find . -name '*.o' | parallel rm", "cd .. && grep -rl a . | xargs cat",
     "curl -XPOST --cacert certs/ca.pem https://localhost:8443/pair", "curl -XPOST --cert certs/c.pem --key certs/c.key https://localhost:8443/a",
     "curl --cacert certs/ca.pem -O https://example.com/a.tgz", "wget --ca-certificate=certs/ca.pem https://localhost:8443/a.tgz", "rm -rf /tmp/*",
-    "wget --output-document=/tmp/x https://example.com/server.pem", "curl -O https://example.com/a.tgz -H 'Accept: */*'")]
+    "wget --output-document=/tmp/x https://example.com/server.pem", "curl -sE certs/c.pem --key certs/c.key -O https://example.com/a.tgz",
+    "curl -O --data-binary @certs/ca.pem https://example.com/a", "wget --ca-certificate certs/ca.pem --private-key certs/c.key https://example.com/a.tgz", "curl -O https://example.com/a.tgz -H 'Accept: */*'")]
 cases += [("review worktree in capitals", D(bash("echo x > .WORKTREES/review-x/a.md", cwd=ROOT)))]
 
 # Fail closed: bad input denies through main().
