@@ -1011,12 +1011,21 @@ cases += [(f"stored login {c!r}", D(bash(c))) for c in (
 
 # A command that starts above the running guard's checkout.
 cases += [(f"from above the live guard: {c!r}", D(bash(c, cwd=MERGE))) for c in (
-    "find .. -name '*.md' -exec sed -i '' s/a/b/ {} +", "find -L . -name '*.md' -delete", "find -L -name '*.md' -delete", "find ../ -name '*.pyc' -delete", f"find {os.path.dirname(MERGE)} -name '*.md' -exec rm {{}} +",
-    "sed -i '' s/a/b/ ../**/*.py", "rm -rf ..", "rm -rf ../*", "rm -rf ../m*", "prettier --write ..", f"cd / && rm -rf {os.path.dirname(MERGE)}")]
+    "find .. -name '*.md' -exec sed -i '' s/a/b/ {} +", "find -L . -name '*.md' -delete", "find -L -name '*.md' -delete", "cd docs && find -E .. -regex '.*py' -delete", "cd docs && find -LE .. -delete",
+    "cd docs && find -- .. -delete", "cd docs && find -f .. -- -delete", "cd docs && find -O3 .. -delete", "find ../ -name '*.pyc' -delete", f"find {os.path.dirname(MERGE)} -name '*.md' -exec rm {{}} +",
+    "sed -i '' s/a/b/ ../**/*.py", "rm -rf ..", "rm -rf ../*", "rm -rf ../m*", "rm -rf ../../*", f"rm -rf ../../{os.path.basename(os.path.dirname(MERGE))[:4]}*", "prettier --write ..", f"cd / && rm -rf {os.path.dirname(MERGE)}",
+    f"rm -rf {os.path.dirname(MERGE).upper()}", "cd .. && grep -rl a . | xargs sed -i '' s/a/b/", "cd .. && find . -name '*.py' -print0 | xargs -0 rm",
+    "cd .. && sed -i '' s/a/b/ $(grep -rl a .)", "cd .. && rm $(grep -rl a .)", "cd .. && for f in $(grep -rl a .); do rm $f; done",
+    "cd .. && find . -name '*.o' | parallel rm", "cd .. && find $(cat dirs) -name '*.o' -delete", "cd .. && patch -p0 < /tmp/a.diff")]
+cases += [(f"download saved under its own name: {c!r}", D(bash(c, cwd=ROOT))) for c in (
+    "curl -O https://example.com/server.pem", "curl -sLO https://example.com/.env", "curl --remote-name https://example.com/server.pem",
+    "wget https://example.com/server.pem", 'cd .claude/hooks && curl -O "$URL"', "cd .claude/hooks && curl -O $URL", 'cd .claude && wget "$URL"')]
 cases += [(f"next to the live checkout: {c!r}", A(bash(c, cwd=MERGE))) for c in (
     "find ../other -name '*.md' -exec rm {} +", "find .. -name '*.md' -exec cat {} +", "rm -f ../*.tmp", "rm -rf ../other", "sed -i '' s/a/b/ ../other/**/*.py",
     "cp a.md ..", "mv a.md ..", "curl -s https://example.com/", "curl -so /tmp/x https://example.com/", "wget -qO- https://example.com/", "curl -sL https://example.com/a/", "curl -H 'Accept: */*' http://localhost/x",
-    "curl -L https://example.com/a/ -o /tmp/x", "find -L docs -name '*.tmp' -delete")]
+    "curl -L https://example.com/a/ -o /tmp/x", "find -L docs -name '*.tmp' -delete", "find -E docs -regex '.*tmp' -delete",
+    "curl -s https://example.com/server.pem", "wget -qO- https://example.com/server.pem", 'curl -O "$URL"', "curl -LO https://example.com/a.tar.gz",
+    "cd ../other && grep -rl a . | xargs sed -i '' s/a/b/", "cd ../other && find . -name '*.o' | parallel rm", "cd .. && grep -rl a . | xargs cat")]
 cases += [("review worktree in capitals", D(bash("echo x > .WORKTREES/review-x/a.md", cwd=ROOT)))]
 
 # Fail closed: bad input denies through main().

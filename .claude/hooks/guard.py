@@ -196,6 +196,11 @@ def above_guard(path, cwd):
     return (os.path.realpath(os.path.dirname(LIVE)) + "/").lower().startswith(resolve(path, cwd).lower().rstrip("/") + "/")
 
 
+def beside_guard(cwd):
+    """True where a command that finds its own file names could reach the running guard."""
+    return live_checkout(cwd) or above_guard(".", cwd)
+
+
 def glob_reaches_guard(path, cwd):
     """True when a pattern such as .claude/h* or **/*.py can match a guard file or its folder."""
     parts = re.sub(r"\{[^{}]+\}", "*", resolve(path, cwd)).split("/")
@@ -210,7 +215,8 @@ def glob_reaches_guard(path, cwd):
         base = os.path.realpath(os.path.dirname(LIVE))
     else:
         return False
-    names = [base.lower()] + [os.path.join(base, n).lower() for n in (
+    above = ["/".join(base.split("/")[:k]).lower() for k in range(2, base.count("/") + 2)]  # the checkout and the folders above it
+    names = above + [os.path.join(base, n).lower() for n in (
         ".claude", ".claude/hooks", ".claude/hooks/guard.py", ".claude/settings.json", ".claude/settings.local.json")]
     parts = [part.lower() for part in parts]
     pattern = "/".join(parts)
@@ -1140,7 +1146,7 @@ def unwrap(words, cwd, env, results, depth):
             fixed = {"git": 1, "gh": 2}.get(os.path.basename(words[0]).lower(), 0) if words else 0
             if fixed and (len(words) <= fixed or any(w.startswith("-") for w in words[1:fixed + 1])):
                 raise Deny("`xargs` would choose the subcommand, so it cannot be checked. Write the subcommand out.")
-            if words and live_checkout(cwd) and can_change_files(words, cwd):
+            if words and beside_guard(cwd) and can_change_files(words, cwd):
                 raise Deny("`xargs` with a command that changes files could reach the live guard. Do this in a step worktree.")
             if words and os.path.basename(words[0]).lower() in SHELLS | {"eval"}:
                 raise Deny("`xargs` into a shell cannot be checked. Run the commands directly.")
@@ -1203,9 +1209,9 @@ def check_words(words, targets, cwd, env, results, depth):
         if (stdin_flag or not has_script) and not info_only:
             raise Deny(f"`{cmd}` reading commands from standard input or a heredoc cannot be checked. Use `{cmd} -c '...'` or a script file.")
     if cmd == "find":
-        starts = itertools.dropwhile(lambda w: w in ("-H", "-L", "-P"), args)
+        starts = itertools.dropwhile(lambda w: re.fullmatch(r"-[EHLPXdfsx]+|-O\d|--", w), args)  # options before the folders
         roots = list(itertools.takewhile(lambda w: not w.startswith("-"), starts)) or ["."]
-        reaches = any(guard_file(r, cwd) or above_guard(r, cwd) or "$" in r and live_checkout(cwd) for r in roots)
+        reaches = any(guard_file(r, cwd) or above_guard(r, cwd) or "$" in r and beside_guard(cwd) for r in roots)
         changes = "-delete" in args
         for k, a in enumerate(args):
             if a in ("-exec", "-execdir", "-ok", "-okdir"):
@@ -1353,7 +1359,7 @@ def check_words(words, targets, cwd, env, results, depth):
     # Writes outside review worktrees: secrets and the guard itself.
     if can_change_files(words, cwd):
         edits = cmd not in WRITERS
-        if live_checkout(cwd) and (edits and any("$" in a for a in marked[1:]) or cmd in ("rm", "mv") and (listed or LIST in args)):
+        if beside_guard(cwd) and (edits and any("$" in a for a in marked[1:]) or cmd in ("rm", "mv") and (listed or LIST in args)):
             raise Deny(f"`{cmd}` with names from a variable or substitution could reach the live guard. Do this in a step worktree.")
         dests = [a.removeprefix("of=") for a in args if a and (not a.startswith("-") or a.startswith("of="))]
         to = [m.group(1) for m in map(TARGET_OPTION.match, args) if m]
@@ -1364,7 +1370,7 @@ def check_words(words, targets, cwd, env, results, depth):
         if cmd in ("tar", "unzip"):
             dest = extract_dest(cmd, args)
             dests = [dest] if dest else []
-        for d in dests:
+        for d in dests:  # `cp a.md ..` stays allowed: only edits and rm reach down into a folder
             known = d.partition("$")[0]  # the part before a value that is not known
             if guard_file(d, cwd) or ".claude/" in known and guard_file(known, cwd) or (edits or cmd == "rm") and above_guard(d, cwd):
                 raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
@@ -1378,12 +1384,16 @@ def check_words(words, targets, cwd, env, results, depth):
         if cmd in OUTPUT_OPTION:  # also -so FILE, -oFILE and --output=FILE
             found = [(OUTPUT_OPTION[cmd].match(a), after) for a, after in zip(args, args[1:] + [""])]
             outs += [m.group(1) or after for m, after in found if m]
-            saved = [os.path.basename(re.split(r"[?#]", a)[0].rstrip("/")) for a in args if "/" in a]
-            if any(guard_file(name, cwd) for name in saved if name not in ("", "*")):  # * comes from a header such as Accept: */*
+            own_name = not any(re.match(r"--output-d|-[a-zA-Z0-9]*O", a) for a in args) if cmd == "wget" else any(
+                re.match(r"--remote-n|-[a-zA-Z0-9#]*O", a) for a in args)
+            saved = [os.path.basename(re.split(r"[?#]", a)[0].rstrip("/")) for a in args if "/" in a or own_name and "$" in a]
+            saved = [name for name in saved if name not in ("", "*")]  # * comes from a header such as Accept: */*
+            outs += saved if own_name else []
+            if any(guard_file("settings.json" if own_name and "$" in name else name, cwd) for name in saved):
                 raise Deny("this download could replace the guard. Save it under /tmp.")
         if any(secret_name(o) or guard_file(o, cwd) for o in outs):
             raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
-    if cmd == "patch" and live_checkout(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
+    if cmd == "patch" and beside_guard(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
         raise Deny("`patch` in the main checkout can change the live guard. Apply patches in a step worktree.")
     inline = inline_code(cmd, args)
     if inline or cmd == "awk":
@@ -1393,7 +1403,7 @@ def check_words(words, targets, cwd, env, results, depth):
         if inline_git_or_gh(code):
             raise Deny("inline code that runs git push, gh api, merge, review or release, or a shell, cannot be checked. "
                        "Run the command directly.")
-    if cmd == "parallel" and live_checkout(cwd):  # it fills in the file names itself
+    if cmd == "parallel" and beside_guard(cwd):  # it fills in the file names itself
         words = " ".join(args).split()
         if any(os.path.basename(w).lower() in SHELLS or can_change_files(words[k:], cwd) for k, w in enumerate(words)):
             raise Deny("`parallel` with a command that changes files could reach the live guard. Do this in a step worktree.")
