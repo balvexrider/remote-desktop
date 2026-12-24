@@ -431,7 +431,7 @@ fn main() {
     let down = Arc::new(Counters::default());
     let up = Arc::new(Counters::default());
     {
-        let shaper = |seed| Shaper::new(l, seed, Instant::now()).unwrap();
+        let shaper = |seed| Shaper::new(l, seed).unwrap();
         let (a, b, d, s) = (link_h.try_clone().unwrap(), link_v.try_clone().unwrap(), down.clone(), shaper(0x9E37_79B9_7F4A_7C15));
         thread::spawn(move || relay(&a, &b, view_addr, s, &d, &AtomicBool::new(false)).unwrap());
         let (a, b, u, s) = (link_v, link_h, up.clone(), shaper(0xD1B5_4A32_D192_ED03));

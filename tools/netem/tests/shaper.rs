@@ -13,14 +13,18 @@ fn profiles_have_the_values_measured_in_the_spike() {
         ("broadband", Some(5_000_000), 15, 0.001, 100),
         ("slow", Some(1_000_000), 40, 0.005, 200),
         ("very-slow", Some(256_000), 150, 0.01, 400),
-    ];
-    for (name, bits_per_second, delay_ms, loss, queue_ms) in expected {
+    ]
+    .map(|(name, bits_per_second, delay_ms, loss, queue_ms)| {
         let link = Link {
             bits_per_second,
             one_way_delay: delay_ms * MS,
             loss,
             queue_limit: queue_ms * MS,
         };
+        (name, link)
+    });
+    assert_eq!(Link::PROFILES, expected);
+    for (name, link) in expected {
         assert_eq!(Link::profile(name), Some(link), "{name}");
     }
 }
@@ -42,21 +46,21 @@ const ONE_MBIT: Link = Link {
 };
 const TEN_MS_PACKET: u16 = 1222;
 
-fn shaper(link: Link, start: Instant) -> Shaper {
-    Shaper::new(link, SPIKE_DOWN_SEED, start).expect("valid link")
+fn shaper(link: Link) -> Shaper {
+    Shaper::new(link, SPIKE_DOWN_SEED).expect("valid link")
 }
 
 #[test]
 fn packet_leaves_after_its_transmission_time_and_the_delay() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     assert_eq!(s.decide(TEN_MS_PACKET, t), Decision::Release(t + 20 * MS));
 }
 
 #[test]
 fn empty_payload_still_costs_28_header_bytes() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     let transmission = Duration::from_micros(28 * 8);
     assert_eq!(
         s.decide(0, t),
@@ -67,7 +71,7 @@ fn empty_payload_still_costs_28_header_bytes() {
 #[test]
 fn packets_sent_together_leave_one_transmission_time_apart() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     let releases = [(); 3].map(|()| s.decide(TEN_MS_PACKET, t));
     assert_eq!(
         releases,
@@ -78,7 +82,7 @@ fn packets_sent_together_leave_one_transmission_time_apart() {
 #[test]
 fn idle_time_is_not_saved_up() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     s.decide(TEN_MS_PACKET, t);
     let later = t + 500 * MS;
     assert_eq!(
@@ -92,13 +96,6 @@ fn idle_time_is_not_saved_up() {
 }
 
 #[test]
-fn link_is_free_from_the_start_time() {
-    let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t + 5 * MS);
-    assert_eq!(s.decide(TEN_MS_PACKET, t), Decision::Release(t + 25 * MS));
-}
-
-#[test]
 fn unlimited_link_only_adds_the_delay() {
     let t = Instant::now();
     let link = Link {
@@ -106,8 +103,7 @@ fn unlimited_link_only_adds_the_delay() {
         queue_limit: Duration::ZERO,
         ..ONE_MBIT
     };
-    // A link without a bandwidth is never busy, not even before its start time.
-    let mut s = shaper(link, t + 5 * MS);
+    let mut s = shaper(link);
     for _ in 0..3 {
         assert_eq!(s.decide(u16::MAX, t), Decision::Release(t + 10 * MS));
     }
@@ -116,7 +112,7 @@ fn unlimited_link_only_adds_the_delay() {
 #[test]
 fn packet_may_wait_exactly_the_queue_limit_and_no_longer() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     // The link is now busy until t + 30 ms and the queue limit is 20 ms.
     for _ in 0..3 {
         s.decide(TEN_MS_PACKET, t);
@@ -132,7 +128,7 @@ fn packet_may_wait_exactly_the_queue_limit_and_no_longer() {
 #[test]
 fn overflowed_packets_use_no_bandwidth() {
     let t = Instant::now();
-    let mut s = shaper(ONE_MBIT, t);
+    let mut s = shaper(ONE_MBIT);
     let decisions = [(); 6].map(|()| s.decide(TEN_MS_PACKET, t));
     assert_eq!(decisions[3..], [Decision::Overflow; 3]);
     let later = t + 30 * MS;
@@ -150,7 +146,7 @@ fn losses(loss: f64, seed: u64, packets: usize) -> Vec<usize> {
         loss,
         ..ONE_MBIT
     };
-    let mut s = Shaper::new(link, seed, t).expect("valid link");
+    let mut s = Shaper::new(link, seed).expect("valid link");
     (0..packets)
         .filter(|_| s.decide(100, t) == Decision::Lost)
         .collect()
@@ -220,7 +216,7 @@ fn lost_packets_use_no_bandwidth() {
         queue_limit: Duration::from_secs(60),
         ..ONE_MBIT
     };
-    let mut s = shaper(link, t);
+    let mut s = shaper(link);
     let decisions: Vec<_> = (0..100).map(|_| s.decide(TEN_MS_PACKET, t)).collect();
     let released: Vec<_> = decisions.iter().filter(|d| **d != Decision::Lost).collect();
     assert!(
@@ -244,7 +240,7 @@ fn loss_is_decided_before_the_queue() {
         queue_limit: Duration::ZERO,
         ..ONE_MBIT
     };
-    let mut s = shaper(link, t);
+    let mut s = shaper(link);
     let decisions: Vec<_> = (0..1000).map(|_| s.decide(TEN_MS_PACKET, t)).collect();
     let lost: Vec<_> = (0..1000)
         .filter(|i| decisions[*i] == Decision::Lost)
@@ -258,7 +254,7 @@ fn loss_is_decided_before_the_queue() {
 }
 
 fn rejection(link: Link) -> Option<LinkError> {
-    Shaper::new(link, 1, Instant::now()).err()
+    Shaper::new(link, 1).err()
 }
 
 #[test]
@@ -305,7 +301,7 @@ fn slowest_accepted_link_does_not_panic() {
         loss: 0.0,
         queue_limit: Duration::MAX,
     };
-    let mut s = shaper(link, t);
+    let mut s = shaper(link);
     let transmission = Duration::from_secs((65_535 + 28) * 8);
     for sent in 1..=1000 {
         let release = t + sent * transmission + Link::MAX_ONE_WAY_DELAY;

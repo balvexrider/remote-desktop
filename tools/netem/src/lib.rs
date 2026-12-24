@@ -4,8 +4,9 @@
 //! passes the time in, so tests of it are exact and never sleep. [`relay`] runs real UDP packets
 //! through a shaper.
 //!
-//! Other crates may use this crate only as a development dependency, and a test enforces that.
-//! Tools that need it at run time belong in this package, as an example or a binary.
+//! Other crates may use this crate only as a development dependency. A test enforces that for this
+//! workspace. It does not cover a package outside the workspace, such as the spike. Tools that need
+//! the crate at run time belong in this package, as an example or a binary.
 //!
 //! ```
 //! use netem::{Decision, Link, Shaper};
@@ -13,7 +14,7 @@
 //!
 //! let link = Link::profile("slow").expect("a known profile");
 //! let now = Instant::now();
-//! let mut shaper = Shaper::new(link, 0x9E37_79B9_7F4A_7C15, now)?;
+//! let mut shaper = Shaper::new(link, 0x9E37_79B9_7F4A_7C15)?;
 //! match shaper.decide(1200, now) {
 //!     Decision::Release(arrival) => assert!(arrival > now + link.one_way_delay),
 //!     Decision::Lost => println!("lost at random"),
@@ -173,17 +174,18 @@ const ZERO_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Decides what one direction of a [`Link`] does with each packet.
 ///
-/// The same link, seed, start time and packets always give the same decisions.
+/// The same link, seed and packets always give the same decisions.
 #[derive(Debug)]
 pub struct Shaper {
     link: Link,
     rng: u64,
-    next_free: Instant,
+    /// When the link is free again, or `None` before the first packet. It stays `None` on a link
+    /// with unlimited bandwidth, which is always free.
+    next_free: Option<Instant>,
 }
 
 impl Shaper {
-    /// Creates a shaper for a link that is free from `start` on. A link with unlimited
-    /// bandwidth is always free.
+    /// Creates a shaper for a link that is free when the first packet arrives.
     ///
     /// The seed chooses which packets are lost. Any value works, and 0 stands for a fixed other
     /// seed. The first random numbers from a very small seed such as 1 are close to 0, which
@@ -192,7 +194,7 @@ impl Shaper {
     /// # Errors
     ///
     /// Returns a [`LinkError`] if a setting of the link is out of range.
-    pub fn new(link: Link, seed: u64, start: Instant) -> Result<Self, LinkError> {
+    pub fn new(link: Link, seed: u64) -> Result<Self, LinkError> {
         if link.bits_per_second == Some(0) {
             return Err(LinkError::ZeroBandwidth);
         }
@@ -206,7 +208,7 @@ impl Shaper {
         Ok(Self {
             link,
             rng: if seed == 0 { ZERO_SEED } else { seed },
-            next_free: start,
+            next_free: None,
         })
     }
 
@@ -215,24 +217,24 @@ impl Shaper {
     ///
     /// Call it once for each packet, in order of arrival.
     pub fn decide(&mut self, payload_len: u16, now: Instant) -> Decision {
-        // xorshift64: good enough for loss decisions
+        // shortcut: xorshift64 is not a strong generator, replace it if a test needs more than
+        // independent random losses
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         if (self.rng as f64 / u64::MAX as f64) < self.link.loss {
             return Decision::Lost;
         }
-        let start = self.next_free.max(now);
-        self.next_free = match self.link.bits_per_second {
-            Some(bps) => {
-                if start - now > self.link.queue_limit {
-                    return Decision::Overflow;
-                }
-                let bits = (f64::from(payload_len) + HEADER_BYTES) * 8.0;
-                start + Duration::from_secs_f64(bits / bps as f64)
+        let mut sent = now;
+        if let Some(bps) = self.link.bits_per_second {
+            let start = self.next_free.map_or(now, |free| free.max(now));
+            if start - now > self.link.queue_limit {
+                return Decision::Overflow;
             }
-            None => now,
-        };
-        Decision::Release(self.next_free + self.link.one_way_delay)
+            let bits = (f64::from(payload_len) + HEADER_BYTES) * 8.0;
+            sent = start + Duration::from_secs_f64(bits / bps as f64);
+            self.next_free = Some(sent);
+        }
+        Decision::Release(sent + self.link.one_way_delay)
     }
 }

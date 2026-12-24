@@ -53,6 +53,9 @@ pub struct Counters {
 /// The call blocks until `stop` is true, which it notices within about 200 ms. Packets still on
 /// the way are then abandoned.
 ///
+/// A test that joins the relay, for example with [`thread::scope`], hangs if an assertion fails
+/// before `stop` is set. Set `stop` from a drop guard, or wait for the relay with a time limit.
+///
 /// # Limits
 ///
 /// - Packets of any size are received whole. The largest UDP payload is 65,507 bytes over IPv4
@@ -70,8 +73,8 @@ pub struct Counters {
 /// - Up to 100,000 packets can be on the way. Beyond that the relay stops reading `input` until
 ///   one leaves, and the operating system drops what does not fit in the socket's buffer.
 /// - Packets on the way are held in memory, which is about 160 MB for 100,000 packets of 1200
-///   bytes. Larger packets need more in proportion. When a benchmark measures CPU or memory, run
-///   the relay in a separate process.
+///   bytes. Larger packets need more in proportion, up to about 6.5 GB for 100,000 of the largest
+///   (calculated). When a benchmark measures CPU or memory, run the relay in a separate process.
 /// - `output` must not be connected, and must be of the same address family as `to`. A packet
 ///   that it cannot send is dropped and counted in [`Counters::failed`].
 /// - Packets are accepted from any sender and leave with the address of `output`. Bind `input` to
@@ -84,7 +87,8 @@ pub struct Counters {
 /// # Errors
 ///
 /// Returns the error if `input` cannot be set up or fails for good, or if a thread cannot be
-/// started. Packets already on the way are still delivered first, unless `stop` is set.
+/// started. Packets already on the way are still delivered first, unless `stop` is set. That can
+/// take as long as the link needs, which is hours on an extremely slow link.
 pub fn relay(
     input: &UdpSocket,
     output: &UdpSocket,

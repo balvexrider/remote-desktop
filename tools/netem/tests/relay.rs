@@ -63,7 +63,7 @@ impl Path {
         let input = self.input.try_clone().expect("clone");
         let output = self.output.try_clone().expect("clone");
         let to = self.to;
-        let shaper = Shaper::new(link, 1 << 40, Instant::now()).expect("valid link");
+        let shaper = Shaper::new(link, 1 << 40).expect("valid link");
         let counters = self.counters.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_relay = stop.clone();
@@ -74,12 +74,13 @@ impl Path {
         (stop, ended)
     }
 
-    /// Runs the relay while `test` runs, stops it and returns what the relay returned.
-    fn run(&self, link: Link, test: impl FnOnce()) -> io::Result<()> {
+    /// Runs the relay while `test` runs, then stops it and checks that it ended without an error.
+    fn run(&self, link: Link, test: impl FnOnce()) {
         let (stop, ended) = self.start(link);
         test();
         stop.store(true, Relaxed);
-        ended.recv_timeout(PATIENCE).expect("the relay ended")
+        let result = ended.recv_timeout(PATIENCE).expect("the relay ended");
+        result.expect("clean stop");
     }
 
     fn receive(&self) -> Vec<u8> {
@@ -128,8 +129,7 @@ fn packets_arrive_unchanged_in_order_and_not_before_the_delay() {
         assert!(sent.elapsed() >= link.one_way_delay, "{:?}", sent.elapsed());
         assert_eq!(path.receive(), packets[1]);
         assert_eq!(path.receive(), packets[2]);
-    })
-    .expect("clean stop");
+    });
     assert_eq!(path.counted(), [3, 8, 0, 0, 0]);
 }
 
@@ -148,8 +148,7 @@ fn large_packets_are_not_cut() {
     path.run(FAST, || {
         path.sender.send(&packet).expect("send");
         assert!(path.receive() == packet, "the packet changed on the way");
-    })
-    .expect("clean stop");
+    });
     assert_eq!(path.counted(), [1, LARGEST_PAYLOAD as u64, 0, 0, 0]);
 }
 
@@ -163,8 +162,7 @@ fn packets_that_cannot_be_sent_are_counted() {
             path.sender.send(b"packet").expect("send");
         }
         wait_for(|| path.counters.failed.load(Relaxed), 3);
-    })
-    .expect("clean stop");
+    });
     assert_eq!(path.counted(), [3, 18, 0, 0, 3]);
 }
 
@@ -177,8 +175,7 @@ fn lost_packets_are_counted_and_never_arrive() {
             path.sender.send(b"lost").expect("send");
         }
         wait_for(|| path.counters.lost.load(Relaxed), 3);
-    })
-    .expect("clean stop");
+    });
     path.assert_nothing_arrived();
     assert_eq!(path.counted(), [0, 0, 3, 0, 0]);
 }
@@ -196,8 +193,7 @@ fn every_packet_is_accounted_for() {
         for _ in 0..accepted.load(Relaxed) {
             assert_eq!(path.receive(), b"packet");
         }
-    })
-    .expect("clean stop");
+    });
     path.assert_nothing_arrived();
     let [accepted, _, lost, overflow, failed] = path.counted();
     assert!(accepted > 0 && lost > 0, "{accepted} accepted, {lost} lost");
@@ -218,8 +214,7 @@ fn overflows_are_counted_and_stopping_abandons_packets_on_the_way() {
             path.sender.send(b"slow").expect("send");
         }
         wait_for(|| path.counters.overflow.load(Relaxed), 2);
-    })
-    .expect("clean stop");
+    });
     path.assert_nothing_arrived();
     assert_eq!(path.counted(), [1, 4, 0, 2, 0]);
 }
@@ -232,8 +227,7 @@ fn nonblocking_input_is_made_blocking() {
     path.run(FAST, || {
         path.sender.send(b"packet").expect("send");
         assert_eq!(path.receive(), b"packet");
-    })
-    .expect("clean stop");
+    });
     path.input
         .set_read_timeout(Some(Duration::from_millis(50)))
         .expect("set timeout");
@@ -272,8 +266,7 @@ fn refused_packet_does_not_end_the_relay() {
     path.run(FAST, || {
         path.sender.send(b"packet").expect("send");
         assert_eq!(path.receive(), b"packet");
-    })
-    .expect("clean stop");
+    });
 }
 
 /// Returns `None` if something else took the sender's port while it was closed.
