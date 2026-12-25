@@ -174,13 +174,13 @@ const ZERO_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Decides what one direction of a [`Link`] does with each packet.
 ///
-/// The same link, seed and packets always give the same decisions.
+/// The same link, seed and packets that arrive at the same times always give the same decisions.
 #[derive(Debug)]
 pub struct Shaper {
     link: Link,
     rng: u64,
-    /// When the link is free again, or `None` before the first packet. It stays `None` on a link
-    /// with unlimited bandwidth, which is always free.
+    /// When the link is free again, or `None` until a packet has been sent. It stays `None` on a
+    /// link with unlimited bandwidth, which is always free.
     next_free: Option<Instant>,
 }
 

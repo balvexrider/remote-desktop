@@ -88,7 +88,7 @@ pub struct Counters {
 ///
 /// Returns the error if `input` cannot be set up or fails for good, or if a thread cannot be
 /// started. Packets already on the way are still delivered first, unless `stop` is set. That can
-/// take as long as the link needs, which is hours on an extremely slow link.
+/// take as long as the link needs, which can be hours or days on an extremely slow link.
 pub fn relay(
     input: &UdpSocket,
     output: &UdpSocket,
