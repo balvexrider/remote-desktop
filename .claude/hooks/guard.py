@@ -114,7 +114,7 @@ OWNER_MERGES = re.compile(  # a pull request that changes one of these is merged
     r"|(^|/)(claude(\.local)?|agents)\.md$|(^|/)\.mcp\.json$|^docs/(development-guide\.md$|adr(/|$))"
     r"|(^|/)(\.?justfile|\.?deny\.toml|\.gitleaks\.toml|\.gitleaksignore|\.pre-commit-config\.yaml)$"
     r"|(^|/)(rust-toolchain(\.toml)?|\.?(rustfmt|clippy|deny\.exceptions)\.toml|\.gitattributes)$|(^|/)\.(cargo|githooks)(/|$)"
-    r"|^tools/((test_)?checks\.py|netem/tests/dependents\.rs)$|^docs/toolchains\.md$", re.I)
+    r"|(^|/)build\.rs$|^tools/((test_)?checks\.py|netem/tests/dependents\.rs)$|^docs/toolchains\.md$", re.I)
 VERDICT_HIDDEN = re.compile(  # comments, code blocks
     r"<!--.*?(?:-->|\Z)|<pre\b.*?(?:</pre>|\Z)|^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", re.S | re.M | re.I)
 VERDICT_HEADING = re.compile(r"^ {0,3}#{1,6}[^\n]*verdict|^[^\n]*verdict[^\n]*\n {0,3}(?:=+|-+)[ \t]*$", re.I | re.M)
@@ -137,7 +137,7 @@ CARGO_READ = {
     "nextest", "deny", "audit", "machete", "geiger", "fuzz", "miri", "llvm-cov", "version",
     "--version", "-V",
 }
-JUST_READ = {"check", "check-all", "test", "bench", "fuzz", "miri", "lint", "audit", "deny", "--list", "-l",
+JUST_READ = {"check", "check-all", "test", "bench", "fuzz", "miri", "lint", "audit", "deny", "unused", "--list", "-l",
              "fmt", "deps", "secrets", "coverage", "tools", "manifests", "geiger", "test-checks", "--only", "--staged"}
 WRITERS = {"ed", "ex", "rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "truncate", "dd", "install", "ln",
            "chmod", "chown", "patch", "unzip", "tar", "rsync"}
@@ -965,15 +965,17 @@ def skips_hook(args):
 
 
 def turns_hook_off(opts):
-    """True when this `git config` call sets core.hooksPath to anything but .githooks, or removes it."""
+    """True when this `git config` call may change core.hooksPath. Only `just setup` sets it, to the main checkout's hook."""
     words = [a.lower() for a in opts]
+    if words[:1] == ["edit"] or any(a == "-e" or long_option(a, ("edit",)) for a in words):
+        return True
     if any(long_option(a, ("remove-section", "rename-section")) for a in words) or words[:1] in (["remove-section"], ["rename-section"]):
         return "core" in words
     if "core.hookspath" not in words:
         return False
     value = words[words.index("core.hookspath") + 1:]
     removes = "unset" in words or any(long_option(a, ("unset", "unset-all")) for a in words)
-    return removes or value not in ([], [".githooks"])
+    return removes or bool(value)
 
 
 def live_checkout(path):
@@ -1357,11 +1359,11 @@ def check_words(words, targets, cwd, env, results, depth):
             raise Deny(f"setting `{key}` pulls in config that cannot be checked. Set the keys directly.")
         if key and GIT_CONFIG_PUSH_KEY.match(key):
             raise Deny(f"setting `{key}` changes where pushes go. Push a step branch by name (CLAUDE.md).")
-        if config.get("core.hookspath", ".githooks") != ".githooks" or sub == "config" and turns_hook_off(rest[1:]) \
+        if "core.hookspath" in config or sub == "config" and turns_hook_off(rest[1:]) \
                 or sub == "commit" and (skips_hook(rest[1:]) or any(k.startswith("GIT_CONFIG") for k in env)
                                         or any(GIT_CONFIG_INCLUDE_KEY.match(k) for k in config)):
             raise Deny("this would switch off or skip the pre-commit hook, which checks format, lint and secrets. "
-                       "Fix what it reports, or tell the owner when the hook itself is wrong.")
+                       "Fix what it reports, or tell the owner when the hook itself is wrong. `just setup` turns it on.")
         if sub in ("send-pack", "http-push"):
             raise Deny(f"`git {sub}` is not allowed. Use `git push` with a step branch by name.")
         if sub in GIT_REF_MOVERS and swaps_guard(gcwd, rest):
@@ -1400,6 +1402,8 @@ def check_words(words, targets, cwd, env, results, depth):
         raise Deny(f"`{cmd}` is not on the read-and-test list for review worktrees. Reviewers report findings and never change files (CLAUDE.md). "
                    "The lead removes a review worktree with `git worktree remove --force` from the main checkout.")
 
+    if cmd == "just" and touches_review and any(k.startswith("JUST_") for k in env):
+        raise Deny("variables of `just` can name another justfile or skip a check, so they are not allowed in a review worktree.")
     if cmd == "security" and any(re.fullmatch(r"find-.*-password|dump-keychain|export", a) for a in args):
         raise Deny("agents never read stored passwords or logins (ADR 0002).")
     if cmd in ("curl", "wget") and "github.com" in " ".join(args).lower() and (cmd == "wget" or not http_reads(marked[1:])):
@@ -1422,6 +1426,8 @@ def check_words(words, targets, cwd, env, results, depth):
             known = d.partition("$")[0]  # the part before a value that is not known
             if guard_file(d, cwd) or ".claude/" in known and guard_file(known, cwd) or (edits or cmd == "rm") and above_guard(d, cwd):
                 raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
+            if GIT_CONFIG_FILE.search(resolve(d, cwd)):
+                raise Deny("writing git config files directly is not allowed. They can redirect pushes and turn the pre-commit hook off.")
         if (edits or cmd in ("cp", "mv", "install", "ln", "tee", "dd")) and any(
                 secret_name(d) for d in (dests if edits or cmd in ("tee", "dd") else dests[-1:])):
             raise Deny("writing a file that looks like a secret or key is not allowed (CLAUDE.md).")

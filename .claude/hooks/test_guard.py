@@ -16,7 +16,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import guard  # noqa: E402
 
-TMP = tempfile.mkdtemp()
+# Not below /tmp, which the guard takes for a safe place to write to, so some refusals would not come.
+TMP = tempfile.mkdtemp(dir="/var/tmp" if tempfile.gettempdir().startswith(("/tmp", "/private/tmp")) else None)
 os.environ["TEST_PROJECT"] = os.path.join(TMP, "on-feat")
 
 
@@ -99,11 +100,13 @@ LOCKED = {name: commit_files("l-" + str(i), "docs/x.md", name) for i, name in en
     "rust-toolchain", "rust-toolchain.toml", "core/rust-toolchain.toml", "rustfmt.toml", ".rustfmt.toml", "clippy.toml",
     "core/.clippy.toml", ".cargo/config.toml", "core/.cargo/config.toml", ".cargo/audit.toml", ".gitattributes",
     "core/.gitattributes", ".githooks/pre-commit", ".githooks/x", "tools/checks.py", "tools/test_checks.py",
-    "deny.exceptions.toml", "core/.deny.exceptions.toml", "tools/netem/tests/dependents.rs", "docs/toolchains.md"))}
+    "deny.exceptions.toml", "core/.deny.exceptions.toml", "tools/netem/tests/dependents.rs", "docs/toolchains.md",
+    "build.rs", "spikes/stream-spike/build.rs"))}
 # Names close to a locked one, and the manifests, which ADR 0002 leaves to the lead.
 M_FREE = {name: commit_files("f-" + str(i), name) for i, name in enumerate((
     "Cargo.toml", "Cargo.lock", "tools/netem/Cargo.toml", "tools/checks_extra.py", "core/tools/checks.py",
-    "tools/netem/tests/relay.rs", "docs/toolchains-old.md", "docs/cargo/config.toml", "my-clippy.toml"))}
+    "tools/netem/tests/relay.rs", "docs/toolchains-old.md", "docs/cargo/config.toml", "my-clippy.toml",
+    "core/src/prebuild.rs", "core/build.rs.md"))}
 M_FOLDER = commit_files("m-folder", ".claude", base=EMPTY)
 M_RENAME = commit_files("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
 M_ROLLBACK = commit_files("m-rollback", ".claude/hooks/guard.py", "docs/b.md", text="old")
@@ -460,11 +463,13 @@ cases = [
     ("cargo clippy in review allowed", A(bash("cargo clippy --locked -- -D warnings", cwd=REVIEW))),
     ("cargo fmt --check in review allowed", A(bash("cargo fmt --check", cwd=REVIEW))),
     *[(f"just {r} in review allowed", A(bash(f"just {r}", cwd=REVIEW))) for r in (
-        "check", "fmt", "deps", "deps --only audit", "secrets", "secrets --staged", "coverage", "tools", "manifests", "geiger", "test-checks")],
+        "check", "fmt", "deps", "deps --only audit", "deps --only deny", "deps --only unused", "secrets", "secrets --staged", "coverage", "tools", "manifests", "geiger", "test-checks")],
     *[(f"just {r} in review", D(bash(f"just {r}", cwd=REVIEW))) for r in (
         "setup", "pre-commit", "check setup", "--fmt", "--init", "--justfile=/tmp/x/justfile check", "check --justfile=/tmp/x/justfile",
         "-f/tmp/x/justfile check", "-d/tmp/x check", "secrets '--staged; touch x'", "deps '--only audit; touch x'", "--set nightly x check",
         "--dry-run check", "--command touch x", "--choose", "--edit")],
+    *[(f"just with a variable in review: {c!r}", D(bash(c, cwd=REVIEW))) for c in (
+        "JUST_JUSTFILE=/tmp/x/justfile just check", "export JUST_JUSTFILE=/tmp/x/justfile; just check", "env JUST_NO_DEPS=true just check")],
     *[(f"just {r} in review allowed", A(bash(f"just {r}", cwd=REVIEW))) for r in ("--list", "-l")],
     ("flutter analyze in review allowed", A(bash("flutter analyze", cwd=REVIEW))),
     ("dart format check in review allowed", A(bash("dart format --output=none --set-exit-if-changed .", cwd=REVIEW))),
@@ -628,6 +633,10 @@ cases = [
     ("config includeIf", D(bash("git config includeIf.gitdir:/x.path /tmp/evil.cfg"))),
     ("Write .git/config", D(write("/r/.git/config", "[remote \"origin\"]"))),
     ("redirect into .git/config", D(bash("echo x >> .git/config"))),
+    *[(f"changes .git/config: {c!r}", D(bash(c))) for c in (
+        "sed -i '' s/a/b/ .git/config", "cp /tmp/x .git/config", "tee .git/config", "rm .git/config", "mv .git/config /tmp/x",
+        "perl -pi -e s/a/b/ .git/worktrees/x/config.worktree")],
+    *[(f"reads .git/config, allowed: {c!r}", A(bash(c))) for c in ("cat .git/config", "cp .git/config /tmp/x", "sed -n 1,5p .git/config")],
     ("Write worktree config", D(write("/r/.git/worktrees/w/config.worktree", "x"))),
     ("GIT_DIR with push", D(bash(f"GIT_DIR={ON_MAIN}/.git git push"))),
     ("HOME with push", D(bash("HOME=/tmp/h git push origin feat/x"))),
@@ -994,7 +1003,9 @@ cases = [
         "git config --unse core.hooksPath", "git config unset core.hooksPath", "git config --add core.hooksPath other",
         "git config core.hooksPath .githooks other", "git config --global core.hooksPath other",
         "git config --remove-section core", "git config --remove-sec core", "git config remove-section core",
-        "git config --rename-section core old", "git config rename-section core old", "git config --rename-section x core",
+        "git config core.hooksPath .githooks", "git config --local core.hooksPath .githooks", "git config set core.hooksPath .githooks",
+        "git config core.hooksPath /r/.githooks", "git -c core.hooksPath=.githooks commit -m x",
+        "git config --edit", "git config -e", "git config --local --edit", "git config edit", "git config --rename-section core old", "git config rename-section core old", "git config --rename-section x core",
         "git -c core.hooksPath=/dev/null commit -m x", "git -c core.hookspath= commit -m x", "git -c core.hooksPath commit -m x",
         "git --config-env core.hooksPath=X commit -m x", "git --config-env=core.hooksPath=X commit -m x",
         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
@@ -1006,9 +1017,8 @@ cases = [
         "git commit -m '-n'", "git commit -am '-n'", "git commit -m --no-verify", "git commit -m 'docs: explain --no-verify'",
         "git commit --message -n", "git commit -mn", "git commit -m x -- -n", "git commit -uno -m x", "git commit --no-edit --amend",
         "git commit --no-verbose -m x", "GIT_CONFIG_COUNT=1 git status", "GIT_AUTHOR_DATE=now git commit -m x",
-        "git commit --no-gpg-sign -m x", "git config core.hooksPath .githooks", "git config --local core.hooksPath .githooks",
-        "git config set core.hooksPath .githooks", "git config core.hooksPath", "git config --get core.hooksPath",
-        "git config get core.hooksPath", "git -c core.hooksPath=.githooks commit -m x", "git config --remove-section branch.x",
+        "git commit --no-gpg-sign -m x", "git config core.hooksPath", "git config --get core.hooksPath", "just setup",
+        "git config get core.hooksPath", "git config --remove-section branch.x", "git config --get core.editor",
         "git config core.editor vi")],
     # robustness
     ("unbalanced quotes do not crash", isinstance(bash("echo 'unterminated"), (dict, type(None)))),
