@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs before each commit, once `just setup` has turned it on. Git refuses the commit when it fails.
+
+if ! command -v just >/dev/null; then
+    echo "pre-commit: just is not on PATH, so nothing was checked and nothing is committed" >&2
+    exit 1
+fi
+
+# With some of its variables just runs nothing, or another file. In two steps, so that the hook also
+# stops when env is missing.
+set -e
+variables="$(env)"
+names="$(echo "$variables" | sed -n 's/^\(JUST_[A-Z_]*\)=.*/\1/p')"
+for name in $names; do
+    unset "$name"
+done
+
+# The file is named, because just would also take one from a folder further up.
+exec just --justfile justfile pre-commit

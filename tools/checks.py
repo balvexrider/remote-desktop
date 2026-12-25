@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The local checks that need more than one command. The justfile runs them.
 
-Run: python3 -B tools/checks.py tools|manifests|geiger|deps [--only deny|audit|unused]
+Run: python3 -B tools/checks.py tools|manifests|geiger|staged|deps [--only deny|audit|unused]|secrets [--staged]
 
 Every check fails closed: what it cannot read or finds empty is a failure.
 """
@@ -51,10 +51,35 @@ NO_SPIKES = "no spikes/*/Cargo.toml found"
 # The recipe `lint` in the justfile skips it too.
 MACOS_ONLY = "spikes/stream-spike/Cargo.toml"
 
-# In seconds, for each run of a tool of `deps`. cargo audit retries an unreachable index for ever,
-# holding Cargo's lock. A first download of the advisory database took over five minutes on a slow
-# line, so the limit is three times that.
+# In seconds, for each run of a tool of `deps` or `secrets`. cargo audit retries an unreachable index
+# for ever, holding Cargo's lock. A first download of the advisory database took over five minutes on
+# a slow line, so the limit is three times that.
 TOOL_LIMIT = 15 * 60
+
+
+# Set for every scan, because gitleaks reads what git prints, and succeeds when it cannot.
+GIT_SETTINGS = {
+    "color.diff": "false",  # It finds nothing in coloured changes.
+    "core.safecrlf": "false",  # It stops at any warning, such as one about line endings.
+}
+# By itself gitleaks leaves out the changes made in a merge and those from a link to a file. The
+# other options overrule settings and attributes of git that hide changes.
+HISTORY = "--all --root --diff-merges=first-parent --text --no-textconv --pretty=medium"
+GITLEAKS_OPTIONS = (
+    "--config", ".gitleaks.toml", "--redact", "--verbose", "--no-banner", "--ignore-gitleaks-allow",
+    # So that its words can be found in the output.
+    "--no-color",
+)
+STAGED, UNSTAGED = "the staged changes", "the changes that are not staged"
+
+# What format and lint read, and what sets how they do it.
+CODE = re.compile(
+    r"\.(rs|sh)$|(^|/)(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.?(rustfmt|clippy)\.toml)$"
+    r"|(^|/)\.(cargo|githooks)/",
+    re.IGNORECASE,
+)
+# The recipe `pre-commit` looks for this text, and runs everything when it does not find it.
+NO_CODE = "no Rust, Cargo or shell file is staged"
 
 
 def run(*command, timeout=None, **options):
@@ -88,8 +113,8 @@ def run(*command, timeout=None, **options):
     return subprocess.CompletedProcess(command, child.returncode, out, err)
 
 
-def tool_problems(tool, *command, unchecked=()):
-    """Runs a tool of `deps` with its output on the screen, and says why it did not pass.
+def tool_problems(tool, *command, unchecked=(), **options):
+    """Runs a tool of `deps` or `secrets` with its output on the screen, and says why it did not pass.
 
     `unchecked` holds what the tool prints when it has left something out, and may still succeed. To
     look for that, the output is kept in a file and shown when the tool has ended or was stopped.
@@ -100,7 +125,7 @@ def tool_problems(tool, *command, unchecked=()):
         print(f"The output of {tool} is shown when it ends, so it may be silent for minutes.", flush=True)
     with tempfile.TemporaryFile() if unchecked else contextlib.nullcontext() as kept:
         try:
-            done = run(*command, stdout=kept, stderr=kept, timeout=TOOL_LIMIT)
+            done = run(*command, stdout=kept, stderr=kept, timeout=TOOL_LIMIT, **options)
             if done is None or done.returncode != 0:
                 problems.append(f"{tool} failed")
         except subprocess.TimeoutExpired:
@@ -331,6 +356,141 @@ def check_deps(parts=tuple(DEPS)):
     return problems
 
 
+def git_environment(staged_only):
+    """The environment without what points git at another repository, or changes what it shows.
+
+    Git gives a hook the index that it is about to commit, which `git commit -a` makes for itself.
+    """
+    kept = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"]
+    if staged_only:
+        kept.append("GIT_INDEX_FILE")
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") or name in kept}
+    # A replaced commit would be scanned as what replaces it.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_CONFIG_COUNT"] = str(len(GIT_SETTINGS))
+    for number, (key, value) in enumerate(GIT_SETTINGS.items()):
+        env[f"GIT_CONFIG_KEY_{number}"] = key
+        env[f"GIT_CONFIG_VALUE_{number}"] = value
+    return env
+
+
+def git(*args, env, given=b""):
+    """What git prints, or None if it fails. In bytes, because a path or a change can be any."""
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
+        source.write(given)
+        source.seek(0)
+        done = run("git", *args, env=env, stdin=source, stdout=output, stderr=None)
+        if done is None or done.returncode != 0:
+            return None
+        output.seek(0)
+        return output.read()
+
+
+def check_staged():
+    """Format and lint read the working copy, so for a staged file it has to be what is committed."""
+    print("== staged files", flush=True)
+    env = git_environment(staged_only=True)
+    found = []
+    for option in ("--staged",), ():
+        listed = git("diff", *option, "--name-only", "-z", "--no-renames", env=env)
+        if listed is None:
+            return ["cannot list the changed files with git"]
+        found.append({path for path in map(os.fsdecode, listed.split(b"\0")) if CODE.search(path)})
+    staged, unstaged = found
+    if not staged:
+        print(NO_CODE)
+    return [
+        f"{path}: has changes that are not staged, so the checks would not see what is committed"
+        for path in sorted(staged & unstaged)
+    ]
+
+
+def hidden_files(option, env):
+    """The changed files of which git does not show the changes as they are, or None if it fails.
+
+    It takes them for binary, because of a NUL byte, their size or an attribute, or an attribute
+    names a program that converts them first.
+    """
+    counted = git("diff", *option, "--numstat", "-z", "--no-renames", "--diff-filter=d", env=env)
+    if counted is None:
+        return None
+    lines = [entry.split(b"\t", 2) for entry in counted.split(b"\0") if entry]
+    paths = b"".join(path + b"\0" for _, _, path in lines)
+    listed = git("check-attr", "-z", "--stdin", "diff", env=env, given=paths)
+    if listed is None:
+        return None
+    # Git uses this one for every file that has no attribute.
+    all_converted = git("config", "--get", "diff.default.textconv", env=env) is not None
+    fields = listed.split(b"\0")
+    attributes = dict(zip(fields[::3], fields[2::3]))
+    return [
+        os.fsdecode(path) for added, _, path in lines
+        if all_converted or added == b"-" or attributes.get(path) not in (b"unspecified", b"set")
+    ]
+
+
+def scan_changes(name, option, env):
+    print(f"== gitleaks, {name}", flush=True)
+    problems = tool_problems(
+        f"gitleaks for {name}", "gitleaks", "git", "--pre-commit", *option, *GITLEAKS_OPTIONS,
+        env=env, unchecked=(" ERR ",),
+    )
+    hidden = hidden_files(option, env)
+    if hidden is None:
+        return [*problems, f"git cannot list the files of {name}"]
+    if not hidden:
+        return problems
+    # gitleaks says nothing of these, so it gets their new lines from here.
+    print(f"== gitleaks, {name}, files that git does not show as text: {', '.join(hidden)}", flush=True)
+    changes = git(
+        "--literal-pathspecs", "diff", *option, "--text", "--no-textconv", "--no-ext-diff",
+        "--no-renames", "-U0", "--", *hidden, env=env,
+    )
+    if changes is None:
+        return [*problems, f"git cannot show the changes of {', '.join(hidden)}"]
+    with tempfile.TemporaryFile() as added:
+        added.writelines(line[1:] + b"\n" for line in changes.split(b"\n") if line.startswith(b"+"))
+        added.seek(0)
+        problems += tool_problems(
+            f"gitleaks for {name}", "gitleaks", "stdin", *GITLEAKS_OPTIONS,
+            env=env, stdin=added, unchecked=(" ERR ",),
+        )
+    return problems
+
+
+def check_secrets(staged_only=False):
+    """A file that git does not track is not scanned until it is staged. That is a stated limit."""
+    env = git_environment(staged_only)
+    # Git also looks for a repository further up, whose history is not ours.
+    answer = git("rev-parse", "--show-prefix", "--is-shallow-repository", env=env)
+    if answer is None or not answer.startswith(b"\n"):
+        return [f"not a git repository: {ROOT}"]
+    if answer != b"\nfalse\n":
+        return ["this is a shallow clone, so most of the history cannot be scanned"]
+    if git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) is None:
+        return ["no commit, so there is no history to scan"]
+    if os.path.lexists(os.path.join(ROOT, ".gitleaksignore")):
+        return [".gitleaksignore: gitleaks obeys this file. Remove it."]
+    conflicts = git("ls-files", "--unmerged", "-z", env=env)
+    if conflicts is None:
+        return ["cannot list the merge conflicts with git"]
+    # Each version of a file has an entry, which ends with a tab and the path.
+    paths = {entry.split(b"\t", 1)[1] for entry in conflicts.split(b"\0") if entry}
+    problems = [
+        f"{os.fsdecode(path)}: has a merge conflict, so its changes cannot be scanned" for path in sorted(paths)
+    ]
+    if not staged_only:
+        print("== gitleaks, the history", flush=True)
+        problems += tool_problems(
+            "gitleaks for the history", "gitleaks", "git", f"--log-opts={HISTORY}", *GITLEAKS_OPTIONS,
+            env=env, unchecked=(" ERR ", " 0 commits scanned"),
+        )
+    problems += scan_changes(STAGED, ("--staged",), env)
+    if not staged_only:
+        problems += scan_changes(UNSTAGED, (), env)
+    return problems
+
+
 def check_geiger():
     """A report of the unsafe code. What it finds is never a failure, a missing report is."""
     problems = [] if spike_manifests() else [NO_SPIKES]
@@ -375,13 +535,16 @@ def main(args):
                 signal.signal(number, signal.default_int_handler)
     commands = {
         "tools": check_tools, "manifests": check_manifests, "deps": check_deps, "geiger": check_geiger,
+        "secrets": check_secrets, "staged": check_staged,
     }
     if len(args) == 3 and args[:2] == ["deps", "--only"] and args[2] in DEPS:
         problems = check_deps([args[2]])
+    elif args == ["secrets", "--staged"]:
+        problems = check_secrets(staged_only=True)
     elif len(args) == 1 and args[0] in commands:
         problems = commands[args[0]]()
     else:
-        sys.exit(f"usage: checks.py {'|'.join(commands)}, or deps --only {'|'.join(DEPS)}")
+        sys.exit(f"usage: checks.py {'|'.join(commands)}, deps --only {'|'.join(DEPS)} or secrets --staged")
     for problem in problems:
         print(problem)
     sys.exit(1 if problems else 0)

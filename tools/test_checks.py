@@ -10,6 +10,7 @@ test_clean_copy_passes shows that the same copy passes without a fault.
 import atexit
 import concurrent.futures
 import glob
+import hashlib
 import os
 import pathlib
 import shutil
@@ -74,15 +75,34 @@ fn planted_failure()    {
 """
 
 
+# Made up, and put together here so that no file of the repository holds one.
+MADE_UP = hashlib.sha256(b"planted").hexdigest()
+SECRET = "ghp_" + MADE_UP[:36]
+RULE = "github-pat"
+OTHER_SECRET = 'api_' + f'key = "{MADE_UP[:40]}"'
+OTHER_RULE = "generic-api-key"
+
+GUARD_TESTS = ".claude/hooks/test_guard.py"
+HOOK = ".githooks/pre-commit"
+
+
 def clean_environment():
-    """The environment without what would point a case at another repository or toolchain."""
+    """The environment without what would point a case at another repository or toolchain.
+
+    Git reads neither the settings of this computer nor those of its user, so that no case depends
+    on them, writes to them or signs with a real key.
+    """
     dropped = ("CARGO_TARGET_DIR", "CARGO_TERM_COLOR", "RUSTUP_TOOLCHAIN")
     env = {
         name: value
         for name, value in os.environ.items()
-        if name not in dropped and not name.startswith("GIT_")
+        if name not in dropped and not name.startswith(("GIT_", "GITLEAKS_", "JUST_", "SHELLCHECK_"))
     }
     env["CARGO_BUILD_JOBS"] = BUILD_JOBS
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "planted"
+        env[f"GIT_{role}_EMAIL"] = "planted@example.invalid"
     return env
 
 
@@ -109,9 +129,12 @@ class Checks(unittest.TestCase):
             shutil.copymode(source, target)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
+        self.git("commit", "-q", "-m", "copy")
 
-    def git(self, *args):
-        subprocess.run(["git", *args], cwd=self.copy, env=self.env, check=True)
+    def git(self, *args, **options):
+        """What git prints. A case fails when git does."""
+        options = {"cwd": self.copy, "env": self.env, **options}
+        return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE, text=True, **options).stdout
 
     def read(self, path):
         with open(os.path.join(self.copy, path), encoding="utf-8") as file:
@@ -138,13 +161,17 @@ class Checks(unittest.TestCase):
         )
         return done.returncode, done.stdout
 
+    def touch_crates(self):
+        """Before a build in the shared folder, or Cargo would take the crates for unchanged."""
+        for folder in ("spikes", "tools"):
+            for path, _, files in os.walk(os.path.join(self.copy, folder)):
+                for name in files:
+                    os.utime(os.path.join(path, name))
+
     def just_with_spike(self, *args):
         """For a recipe that may build the spike."""
         with SPIKE_LOCK:
-            for folder in ("spikes", "tools"):
-                for path, _, files in os.walk(os.path.join(self.copy, folder)):
-                    for name in files:
-                        os.utime(os.path.join(path, name))
+            self.touch_crates()
             return self.just(*args, env=dict(self.env, CARGO_TARGET_DIR=SPIKE_BUILD))
 
     def assertFails(self, result, *texts):
@@ -186,7 +213,9 @@ class Checks(unittest.TestCase):
             self.just_with_spike("check-all"),
             "== cargo deny, Cargo.toml", f"== cargo deny, {SPIKE}/Cargo.toml",
             "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
-            "== cargo machete", "all checks passed",
+            "== cargo machete", "== shfmt", "== shellcheck", "== gitleaks, the history",
+            "== gitleaks, the staged changes", "== gitleaks, the changes that are not staged",
+            "all checks passed",
         )
 
     def test_check_stops(self):
@@ -232,6 +261,12 @@ class Checks(unittest.TestCase):
         self.assertFails(self.just("deps"), "no spikes/*/Cargo.toml")
         self.assertFails(self.just("geiger"), "no spikes/*/Cargo.toml")
 
+    def test_format_shell(self):
+        self.append(HOOK, "if true; then\n  true\nfi\n")
+        # Settings that would make this good format, or leave the file out.
+        self.write(".editorconfig", "root = true\n[*]\nindent_style = space\nindent_size = 2\nignore = true\n")
+        self.assertFails(self.just("fmt"), "== shfmt", HOOK, "+    true")
+
     # Lint
 
     def test_lint_rust(self):
@@ -245,6 +280,15 @@ class Checks(unittest.TestCase):
             self.assertFails(result, "len_zero", "stream-spike")
         else:
             self.assertPasses(result, "skipped, it builds only on macOS")
+
+    def test_lint_shell(self):
+        self.append(HOOK, "echo $HOME\n")
+        # Neither of these may switch the finding off.
+        self.write(".shellcheckrc", "disable=SC2086\n")
+        env = dict(self.env, SHELLCHECK_OPTS="--exclude=SC2086", CARGO_TARGET_DIR=SPIKE_BUILD)
+        with SPIKE_LOCK:
+            self.touch_crates()
+            self.assertFails(self.just("lint", env=env), "== shellcheck", HOOK, "SC2086")
 
     # Tests
 
@@ -569,6 +613,395 @@ class Checks(unittest.TestCase):
     def test_unreadable_manifest(self):
         self.write("tools/netem/broken/Cargo.toml", "[dependencies\n")
         self.assertFails(self.just("deps"), "error when handling", "cargo machete has not checked everything")
+
+    # Secrets
+
+    def assertFinds(self, result, scan, rule=RULE):
+        """Only the named scan has failed, for the rule, and the secret is not shown."""
+        self.assertFails(result, f"RuleID:      {rule}", f"gitleaks for {scan} failed")
+        for secret in (SECRET, MADE_UP[:36]):
+            self.assertFalse(secret in result[1], "the output shows the secret")
+        scans = [line for line in result[1].splitlines() if line.startswith("gitleaks for ")]
+        self.assertEqual(scans, [f"gitleaks for {scan} failed"])
+
+    def add_secret(self, path="notes.txt", secret=SECRET):
+        self.write(path, f"{secret}\n")
+        self.git("add", path)
+
+    def commit_and_remove(self, path="notes.txt"):
+        """Leaves what is staged in the history only."""
+        self.git("commit", "-q", "-m", "planted")
+        self.git("rm", "-q", path)
+        self.git("commit", "-q", "-m", "removed")
+
+    def test_gitleaks_settings(self):
+        import tomllib
+
+        settings = tomllib.loads(self.read(".gitleaks.toml"))
+        exceptions = settings.pop("allowlists")
+        self.assertEqual(settings, {"extend": {"useDefault": True}})
+        # What the pattern lets through is shown by test_secret_beside_exception.
+        for exception in exceptions:
+            self.assertTrue(exception.pop("description"))
+            self.assertEqual(len(exception.pop("regexes")), 1)
+        self.assertEqual(exceptions, [{
+            "targetRules": ["generic-api-key"],
+            "condition": "AND",
+            "paths": [r"^\.claude/hooks/test_guard\.py$"],
+            "regexTarget": "line",
+        }])
+
+    def test_secret_in_history(self):
+        # On a branch that is not checked out.
+        self.git("checkout", "-q", "-b", "side")
+        self.add_secret()
+        self.commit_and_remove()
+        self.git("checkout", "-q", "main")
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_secret_in_merge(self):
+        # Git shows no changes for a merge by itself, so one made in it is easy to miss.
+        self.git("checkout", "-q", "-b", "side")
+        self.write("side.txt", "side\n")
+        self.git("add", "side.txt")
+        self.git("commit", "-q", "-m", "side")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.add_secret()
+        self.commit_and_remove()
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_secret_in_changed_type(self):
+        # A link that becomes a file. gitleaks leaves such a change out by itself.
+        self.write("target.txt", "README.md")
+        blob = self.git("hash-object", "-w", "target.txt").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"120000,{blob},notes.txt")
+        self.git("commit", "-q", "-m", "link")
+        self.add_secret()
+        self.commit_and_remove()
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_secret_staged(self):
+        self.add_secret("README.md")
+        self.git("restore", "--source=HEAD", "--worktree", "README.md")
+        self.assertFinds(self.just("secrets"), "the staged changes")
+        self.assertFinds(self.just("secrets", "--staged"), "the staged changes")
+
+    def test_secret_unstaged(self):
+        self.append("README.md", f"{SECRET}\n")
+        self.assertFinds(self.just("secrets"), "the changes that are not staged")
+        # This one looks at the staged changes only.
+        code, output = self.just("secrets", "--staged")
+        self.assertPasses((code, output), "== gitleaks, the staged changes")
+        self.assertNotIn("not staged", output)
+
+    def test_secret_allow_comment(self):
+        self.add_secret(secret=f"{SECRET} # gitleaks:allow")
+        self.assertFinds(self.just("secrets", "--staged"), "the staged changes")
+
+    def test_secret_ignore_file(self):
+        self.add_secret()
+        self.write(".gitleaksignore", f"notes.txt:{RULE}:1\n")
+        self.assertFails(self.just("secrets"), ".gitleaksignore: gitleaks obeys this file")
+
+    def test_secret_beside_exception(self):
+        guard_tests = self.read(GUARD_TESTS)
+        # Not found, or the clean copy would not pass.
+        excepted = [line for line in guard_tests.splitlines() if '"static-auth-"' in line]
+        self.assertEqual(len(excepted), 1)
+        value = excepted[0].split("secret=")[1].split('"')[0]
+        for name, path, text in (
+            ("another line", GUARD_TESTS, f"{guard_tests}{OTHER_SECRET}\n"),
+            ("the same line", GUARD_TESTS, guard_tests.replace(excepted[0], f"{excepted[0]} # {OTHER_SECRET}")),
+            ("another value", GUARD_TESTS, guard_tests.replace(value, MADE_UP[:40])),
+            ("another file", "notes.txt", f"{excepted[0]}\n"),
+            ("a file below", f"tools/{GUARD_TESTS}", f"{excepted[0]}\n"),
+        ):
+            with self.subTest(name=name):
+                self.write(path, text)
+                self.git("add", path)
+                self.assertFinds(self.just("secrets"), "the staged changes", OTHER_RULE)
+                self.git("reset", "-q", "--hard")
+
+    def test_secret_hidden_by_settings(self):
+        """Settings of git with which gitleaks finds nothing, says nothing and succeeds."""
+        attributes = ".git/info/attributes"
+        start = self.git("rev-parse", "HEAD").strip()
+        for name, setting, value, attribute, content in (
+            ("colour", "color.diff", "always", "", SECRET),
+            ("colour everywhere", "color.ui", "always", "", SECRET),
+            ("a size limit", "core.bigFileThreshold", "1", "", SECRET),
+            ("a short log", "format.pretty", "oneline", "", SECRET),
+            ("a conversion", "diff.planted.textconv", "git --version", "diff=planted", SECRET),
+            ("a conversion of all files", "diff.default.textconv", "git --version", "", SECRET),
+            ("all files as binary", "diff.default.binary", "true", "", SECRET),
+            ("an attribute", None, None, "-diff", SECRET),
+            ("a NUL byte", None, None, "", f"\0\n{SECRET}"),
+            ("a NUL byte and a lone CR", None, None, "", f"\0\r{SECRET}"),
+        ):
+            with self.subTest(name=name):
+                try:
+                    if setting:
+                        self.git("config", setting, value)
+                    self.write(attributes, f"notes.txt {attribute}\n" if attribute else "")
+                    self.add_secret(secret=content)
+                    self.assertFinds(self.just("secrets", "--staged"), "the staged changes")
+                    self.git("commit", "-q", "-m", "planted")
+                    self.assertFinds(self.just("secrets"), "the history")
+                    self.git("reset", "-q", "--soft", "HEAD~1")
+                    self.git("reset", "-q")
+                    self.git("add", "-N", "notes.txt")
+                    self.assertFinds(self.just("secrets"), "the changes that are not staged")
+                finally:
+                    # So that the next one fails only for itself.
+                    if setting:
+                        self.git("config", "--unset", setting)
+                    self.git("reset", "-q", "--hard", start)
+
+    def test_secret_in_first_commit(self):
+        shutil.rmtree(os.path.join(self.copy, ".git"))
+        self.git("init", "-q", "-b", "main")
+        self.assertFails(self.just("secrets"), "no commit")
+        self.add_secret()
+        self.commit_and_remove()
+        self.git("config", "log.showRoot", "false")
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_secret_scan_line_endings(self):
+        # As on Windows. Git warns about the line endings, and gitleaks stops at any warning.
+        self.git("config", "core.autocrlf", "true")
+        self.append("README.md", f"{SECRET}\n")
+        self.assertFinds(self.just("secrets"), "the changes that are not staged")
+
+    def test_secret_scan_stopped(self):
+        """A damaged repository. Git fails in each scan, and gitleaks succeeds all the same."""
+        self.add_secret("old.txt", "old")
+        damaged = [self.git("rev-parse", ":old.txt")]
+        self.commit_and_remove("old.txt")
+        self.add_secret("notes.txt", "staged")
+        damaged.append(self.git("rev-parse", ":notes.txt"))
+        self.append("notes.txt", "not staged\n")
+        for blob in damaged:
+            path = os.path.join(self.copy, ".git", "objects", blob[:2], blob[2:].strip())
+            os.chmod(path, 0o600)
+            os.remove(path)
+        # ERR, because gitleaks may have scanned a part before git failed.
+        texts = [
+            f"gitleaks for {scan} has not checked everything, its output has: ERR"
+            for scan in ("the history", "the staged changes", "the changes that are not staged")
+        ]
+        self.assertFails(self.just("secrets"), *texts)
+
+    def test_secret_scan_nothing_in_history(self):
+        shutil.rmtree(os.path.join(self.copy, ".git"))
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "empty")
+        self.assertFails(self.just("secrets"), "the history has not checked everything", "0 commits scanned")
+
+    def test_secret_scan_conflict(self):
+        for branch, text in (("side", "side\n"), ("main", "main\n")):
+            self.git("checkout", "-q", *(["-b"] if branch == "side" else []), branch)
+            self.write("README.md", text)
+            self.git("commit", "-q", "-a", "-m", branch)
+        subprocess.run(["git", "merge", "-q", "side"], cwd=self.copy, env=self.env, capture_output=True)
+        self.append("README.md", f"{SECRET}\n")
+        self.assertFails(self.just("secrets"), "README.md: has a merge conflict")
+
+    def test_secret_scan_other_repository(self):
+        # Variables that would point the scan at a clean repository or index, or at other settings.
+        self.git("clone", "-q", self.copy, "../clean")
+        clean = os.path.join(self.tmp, "clean", ".git")
+        self.write("../weak.toml", 'title = "no rules"\n')
+        self.add_secret()
+        for name, value in (
+            ("GIT_DIR", clean),
+            ("GIT_INDEX_FILE", os.path.join(clean, "index")),
+            ("GIT_CONFIG_PARAMETERS", "'color.diff'='always'"),
+            ("GITLEAKS_CONFIG", os.path.join(self.tmp, "weak.toml")),
+            ("GITLEAKS_CONFIG_TOML", 'title = "no rules"'),
+        ):
+            with self.subTest(name=name):
+                env = dict(self.env, **{name: value})
+                self.assertFinds(self.just("secrets", env=env), "the staged changes")
+
+    def test_secret_scan_replaced_commit(self):
+        self.add_secret()
+        self.git("commit", "-q", "-m", "planted")
+        self.git("replace", "HEAD", "HEAD~1")
+        self.git("reset", "-q", "--hard")
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_shallow_clone(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "second")
+        uri = pathlib.Path(self.copy).as_uri()
+        self.git("clone", "-q", "--depth", "1", uri, "../shallow")
+        self.copy = os.path.join(self.tmp, "shallow")
+        self.assertFails(self.just("secrets"), "shallow")
+
+    def test_no_repository(self):
+        shutil.rmtree(os.path.join(self.copy, ".git"))
+        self.assertFails(self.just("secrets"), "not a git repository")
+        # Git also looks further up, where the history of something else would be scanned.
+        self.git("init", "-q", "-b", "main", cwd=self.tmp)
+        self.git("commit", "-q", "--allow-empty", "-m", "outer", cwd=self.tmp)
+        self.assertFails(self.just("secrets"), "not a git repository")
+
+    # The hook
+
+    def commit(self, *args, env=None, cwd=None):
+        done = subprocess.run(
+            ["git", "commit", "-m", "planted", *args], cwd=cwd or self.copy, env=env or self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=1800,
+        )
+        return done.returncode, done.stdout
+
+    def commit_with_spike(self, *args):
+        with SPIKE_LOCK:
+            self.touch_crates()
+            return self.commit(*args, env=dict(self.env, CARGO_TARGET_DIR=SPIKE_BUILD))
+
+    def set_up(self):
+        self.assertPasses(self.just("setup"))
+        self.head = self.git("rev-parse", "HEAD")
+
+    def assertRefused(self, result, *texts):
+        self.assertFails(result, *texts)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.head, "a commit was made")
+
+    def assertAccepted(self, result, *texts):
+        self.assertPasses(result, *texts)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), self.head, "no commit was made")
+
+    def test_setup(self):
+        self.set_up()
+        self.assertEqual(self.git("config", "--local", "core.hooksPath"), ".githooks\n")
+        self.git("config", "--unset", "core.hooksPath")
+        if sys.platform != "win32":
+            # Git leaves out a hook that is not executable, and the commit goes ahead.
+            os.chmod(os.path.join(self.copy, HOOK), 0o644)
+            self.assertFails(self.just("setup"), f"{HOOK} is missing or not executable")
+        os.remove(os.path.join(self.copy, HOOK))
+        self.assertFails(self.just("setup"), f"{HOOK} is missing or not executable")
+        self.assertEqual(self.git("config", "--local", "--default", "none", "--get", "core.hooksPath"), "none\n")
+
+    def test_hook_mode(self):
+        listed = subprocess.run(
+            ["git", "ls-files", "--stage", "--", HOOK],
+            cwd=ROOT, env=self.env, capture_output=True, text=True,
+        ).stdout
+        # Before it is committed only the copy has it, with the mode of the file.
+        listed = listed or self.git("ls-files", "--stage", "--", HOOK)
+        self.assertEqual(listed.split()[0], "100755")
+
+    def test_hook_accepts(self):
+        self.set_up()
+        self.append("tools/netem/src/lib.rs", "// Planted.\n")
+        self.git("add", "-A")
+        self.assertAccepted(
+            self.commit_with_spike(), "== tools in ", "== manifests", "== cargo fmt", "== shfmt",
+            "== cargo clippy", "== shellcheck", "== gitleaks, the staged changes",
+        )
+
+    def test_hook_refuses(self):
+        self.set_up()
+        for path, text, reason in (
+            ("tools/netem/src/lib.rs", BADLY_FORMATTED, "planted_format"),
+            ("tools/netem/src/lib.rs", CLIPPY_WARNING, "len_zero"),
+            ("tools/netem/Cargo.toml", "\n[lib]\ntest = false\n", "has `lib`"),
+            (HOOK, "echo $HOME\n", "SC2086"),
+            ("README.md", f"{SECRET}\n", RULE),
+        ):
+            with self.subTest(reason=reason):
+                self.git("reset", "-q", "--hard", self.head.strip())
+                self.append(path, text)
+                self.git("add", "-A")
+                self.assertRefused(self.commit_with_spike(), reason)
+
+    def test_hook_partly_staged(self):
+        self.set_up()
+        for path, bad in (
+            ("tools/netem/src/lib.rs", BADLY_FORMATTED),
+            ("Cargo.lock", "\n# planted\n"),
+            (HOOK, "echo $HOME\n"),
+        ):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.head.strip())
+                good = self.read(path)
+                self.append(path, bad)
+                self.git("add", path)
+                self.write(path, good)
+                self.assertRefused(self.commit(), f"{path}: has changes that are not staged")
+
+    def test_hook_other_index(self):
+        """`git commit -a` and `git commit PATH` commit an index of their own, not the usual one."""
+        self.set_up()
+        for args in (["-a"], ["README.md"]):
+            with self.subTest(args=args):
+                self.append("README.md", f"{SECRET}\n")
+                self.assertRefused(self.commit(*args), RULE)
+                self.git("reset", "-q", "--hard")
+        # Rust files are found there too, or format and lint would be skipped.
+        self.append("tools/netem/src/lib.rs", BADLY_FORMATTED)
+        self.assertRefused(self.commit("-a"), "planted_format")
+        self.git("reset", "-q", "--hard")
+        # The usual index has a secret, but it is not part of this commit.
+        self.add_secret()
+        self.append("README.md", "Planted.\n")
+        self.assertAccepted(self.commit("README.md"), "== gitleaks, the staged changes")
+
+    def test_hook_in_worktree(self):
+        # Git gives the hook a GIT_DIR here, which it does not in the main checkout.
+        self.set_up()
+        self.git("worktree", "add", "-q", "-b", "other", "../other")
+        other = os.path.join(self.tmp, "other")
+        self.append("../other/README.md", "Planted.\n")
+        self.assertPasses(self.commit("-a", cwd=other), f"== tools in {os.path.realpath(other)}")
+        head = self.git("rev-parse", "other")
+        self.append("../other/README.md", f"{SECRET}\n")
+        self.assertFails(self.commit("-a", cwd=other), RULE)
+        self.assertEqual(self.git("rev-parse", "other"), head)
+
+    def test_hook_skips_only_without_code(self):
+        self.set_up()
+        self.append("README.md", "Planted.\n")
+        code, output = self.commit("-a")
+        self.assertAccepted((code, output), "no Rust, Cargo or shell file is staged", "== gitleaks")
+        self.assertNotIn("== cargo", output)
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_hook_cannot_run(self):
+        self.set_up()
+        folder, env = self.fake_tools()
+        self.append("README.md", "Planted.\n")
+        os.remove(os.path.join(folder, "just"))
+        self.assertRefused(self.commit("-a", env=env), "just is not on PATH")
+        os.symlink(JUST, os.path.join(folder, "just"))
+        for name in ("env", "sed"):
+            os.symlink(shutil.which(name), os.path.join(folder, name))
+        for program in ("env", "sed", "python3", "shellcheck", "gitleaks"):
+            with self.subTest(program=program):
+                path = os.path.join(folder, program)
+                os.rename(path, f"{path}-away")
+                self.assertRefused(self.commit("-a", env=env), program)
+                os.rename(f"{path}-away", path)
+        # So it was the missing program each time.
+        self.assertAccepted(self.commit("-a", env=env))
+
+    def test_hook_switched_off(self):
+        # Variables with which just runs nothing, or another justfile.
+        self.set_up()
+        self.write("../justfile", "pre-commit:\n    @echo planted\n")
+        self.append("README.md", f"{SECRET}\n")
+        for name, value in (
+            ("JUST_DRY_RUN", "true"), ("JUST_JUSTFILE", os.path.join(self.tmp, "justfile")),
+        ):
+            with self.subTest(name=name):
+                self.assertRefused(self.commit("-a", env=dict(self.env, **{name: value})), RULE)
+        # just also looks for a justfile further up.
+        os.remove(os.path.join(self.copy, "justfile"))
+        code, output = self.commit("-a")
+        self.assertRefused((code, output), "justfile")
+        self.assertNotIn("planted\n", output)
 
     # Unsafe code
 
