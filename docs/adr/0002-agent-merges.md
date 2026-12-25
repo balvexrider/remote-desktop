@@ -42,7 +42,7 @@ On 24 December 2026 the owner asked for merges and other routine work to run wit
 
    `Cargo.toml` files are an exception, which the owner agreed to on 25 December 2026. Such a file can switch a check off, but nearly every new crate and dependency changes one, so the lead agent may merge it. In return `just manifests`, whose code is in the locked `tools/checks.py`, refuses every key that is not on its list. A new key on that list needs the owner's merge.
 
-   The exception ends where a check gets weaker. A change that leaves a crate, a test or a file out of a check still weakens a gate, so the owner merges it, whichever file it is in. The correctness reviewer looks for that in `members`, `exclude` and the dev, build and target dependency tables of a `Cargo.toml`, in a crate that moves to `spikes/`, and in new `allow`, `ignore` and `skip` attributes in the source.
+   The exception ends where a check gets weaker. A change that leaves a crate, a test or a file out of a check still weakens a gate, so the owner merges it, whichever file it is in. The quarantine of a flaky test under guide section 2.7 is not meant. The correctness reviewer looks for that in `members`, `exclude` and the dev, build and target dependency tables of a `Cargo.toml`, in a crate that moves to `spikes/`, and in new `allow`, `ignore` and `skip` attributes in the source.
 
    Steps 1.7 and 4.10 add any other file that decides whether a check passes.
 6. All other use of `gh` goes through a short list of allowed commands and API writes. Merging any other way, approving, releasing, reading tokens, changing settings and deleting comments are not on it. The one GraphQL change on the list resolves a review thread. Only the lead agent uses it, after the reviewer who opened the thread has confirmed the fix, and never on a thread the owner opened.
@@ -66,7 +66,7 @@ The agent that built a change still never reviews it, and the judge is always a 
 
 ### Threat model update
 
-This replaces the matching rows of the note in the [step 1.5 evidence record](../evidence/2026-12-11-step-1.5-repository-protection.md).
+This replaces the matching rows of the note in the [step 1.5 evidence record](../evidence/2026-12-11-step-1.5-repository-protection.md). The row on information disclosure adds to the one there and does not replace it.
 
 | Threat | How it could happen | What stops it | What is still open |
 |---|---|---|---|
@@ -74,8 +74,8 @@ This replaces the matching rows of the note in the [step 1.5 evidence record](..
 | Tampering | An unjudged change reaches `main` | The rulesets force a pull request. The guard checks the verdict, the head commit, the checks and the locked files | The verdict is text that the lead agent writes. Release changes are refused only by the guard |
 | Tampering | A change that the lead agent may merge weakens a check | The locked list, and `just manifests` for `Cargo.toml` files | Source files can silence a lint or a test. The correctness reviewer looks for that |
 | Repudiation | Nobody can show who merged or on what verdict | The judge's report on the pull request, the record of each merge and the summary to the owner | One account, and reports can be edited later |
-| Information disclosure | A secret is committed and becomes public | The pre-commit hook, the scan of the whole history and GitHub's push protection | What the scan cannot read: images, fonts, and the other limits in the plan of step 1.6 |
-| Elevation of privilege | A build script, macro or test of a dependency runs during a check, with the user's rights | Each new dependency is reviewed. `just deps` refuses unknown sources and known advisories before `just check` builds anything | Anyone who builds before that check runs the code. The agents' token and signing key are on the same computer |
+| Information disclosure | A secret is committed and becomes public | The pre-commit hook, the scan of the whole history and GitHub's push protection | What the scan cannot read: fonts, images other than SVG, and the other limits in the plan of step 1.6 |
+| Elevation of privilege | A build script, macro or test of a dependency runs during a check, with the user's rights | Each new dependency is reviewed. `just deps` refuses unknown sources and known advisories before `just check` builds anything | Anyone who builds before that check runs the code, and so does the pre-commit hook. Such code can use the agents' token and signing key, which are on the same computer, and can change the installed tools and the checks that run after it |
 | Elevation of privilege | Text from outside misleads an agent into merging or releasing | The rule that outside text is data, the interaction limits and the guard | A misled agent may use a route the guard cannot read. GitHub does not stop a merge |
 
 ### Known limits of the guard

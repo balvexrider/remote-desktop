@@ -843,7 +843,8 @@ PULL_VALUE_OPTS = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude"
 GIT_PATCH_READ = {"--check", "--stat", "--numstat", "--summary", "--abort", "--skip", "--quit", "--show-current-patch"}
 GUARD_PATHSPECS = (":/.claude/hooks", ":/.claude/settings.json")
 GUARD_REL = (".claude", ".claude/hooks/guard.py", ".claude/settings.json")
-GIT_CONFIG_FILE = re.compile(r"/\.git/(config|worktrees/[^/]+/config[^/]*)$")
+GIT_CONFIG_FILE = re.compile(r"/\.git/(worktrees/[^/]+/)?config(\.[^/]*)?$", re.I)
+GIT_FOLDER = re.compile(r"/\.git(/worktrees/[^/]+)?$", re.I)  # a file put into it can be the config
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "source", "."}
 SHELL_PIPE = re.compile(r"\|\s*\"\s*(ba|z|da|k)?sh\b")
 
@@ -1426,7 +1427,8 @@ def check_words(words, targets, cwd, env, results, depth):
             known = d.partition("$")[0]  # the part before a value that is not known
             if guard_file(d, cwd) or ".claude/" in known and guard_file(known, cwd) or (edits or cmd == "rm") and above_guard(d, cwd):
                 raise Deny("the guard (.claude/settings*.json, .claude/hooks/) can only change in a step worktree through a reviewed pull request.")
-            if GIT_CONFIG_FILE.search(resolve(d, cwd)):
+            real = resolve(d, cwd)
+            if GIT_CONFIG_FILE.search(real) or cmd in ("cp", "mv", "install", "ln", "rsync", "tar", "unzip") and GIT_FOLDER.search(real):
                 raise Deny("writing git config files directly is not allowed. They can redirect pushes and turn the pre-commit hook off.")
         if (edits or cmd in ("cp", "mv", "install", "ln", "tee", "dd")) and any(
                 secret_name(d) for d in (dests if edits or cmd in ("tee", "dd") else dests[-1:])):
@@ -1442,8 +1444,8 @@ def check_words(words, targets, cwd, env, results, depth):
             own_name = any(OWN_NAME.match(a) for a in args) == (cmd == "curl")
             if own_name and guard_file("settings.json", cwd):
                 raise Deny("a download that chooses its own file name could replace the guard here. Save it under /tmp.")
-        if any(secret_name(o) or guard_file(o, cwd) for o in outs):
-            raise Deny("writing a secret, a key or a guard file is not allowed (CLAUDE.md).")
+        if any(secret_name(o) or guard_file(o, cwd) or GIT_CONFIG_FILE.search(resolve(o, cwd)) for o in outs):
+            raise Deny("writing a secret, a key, a guard file or a git config file is not allowed (CLAUDE.md).")
     if cmd == "patch" and beside_guard(cwd) and not any(a in ("--dry-run", "-C", "--check") for a in args):
         raise Deny("`patch` can change the live guard from here. Apply patches in a step worktree.")
     inline = inline_code(cmd, args)
