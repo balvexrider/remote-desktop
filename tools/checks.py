@@ -32,11 +32,21 @@ TOOLS = (
 # A whole version number, so that 1.2.3-nightly does not pass for 1.2.3.
 VERSION = re.compile(r"(?<![\w.])v?(\d+\.\d+\.\d+)(?![\w.+-])")
 
+# The keys a Cargo.toml of ours may have. A list of forbidden switches is never complete, so
+# everything else is refused: a table for a target, `lints`, `metadata` and every `auto` key.
+DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
+TOP_KEYS = ("package", "workspace", *DEPENDENCY_TABLES, "target", "features", "profile")
+KEYS = {
+    "package": ("name", "version", "edition", "publish", "license-file", "description"),
+    "workspace": ("members", "exclude", "resolver", "dependencies"),
+}
+
 
 def run(*command):
     """The finished command, or None if it cannot be started."""
     try:
-        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, errors="replace")
+        # Not the system's own encoding, which would garble a path on some systems.
+        return subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace")
     except OSError:
         return None
 
@@ -66,25 +76,31 @@ def check_manifests():
     if not tracked:
         return ["no tracked Cargo.toml"]
 
-    metadata = run("cargo", "metadata", "--format-version", "1", "--no-deps", "--offline")
-    if metadata is None or metadata.returncode != 0:
-        return [f"cargo metadata failed: {metadata.stderr if metadata else 'cargo not found'}"]
-    workspace = json.loads(metadata.stdout)
-    members = {
-        os.path.relpath(package["manifest_path"], workspace["workspace_root"]).replace(os.sep, "/")
-        for package in workspace["packages"]
-    }
-    if not members:
-        return ["no workspace members"]
     spikes = {path.replace(os.sep, "/") for path in glob.glob("spikes/*/Cargo.toml", root_dir=ROOT)}
 
-    problems = []
-    for path in sorted(tracked | members | spikes | {"Cargo.toml"}):
-        found = manifest_problems(path)
-        if path != "Cargo.toml" and path not in members and path not in spikes:
-            found.append("not the root, a workspace member or a spike")
-        problems += [f"{path}: {problem}" for problem in found]
-    return problems
+    # Read before Cargo does, so that a manifest it cannot load still gets its problems named.
+    paths = tracked | spikes | {"Cargo.toml"}
+    found = {path: manifest_problems(path) for path in paths}
+
+    metadata = run("cargo", "metadata", "--format-version", "1", "--no-deps", "--offline")
+    members = set()
+    failure = []
+    if metadata is None or metadata.returncode != 0:
+        failure = [f"cargo metadata failed: {metadata.stderr if metadata else 'cargo not found'}"]
+    else:
+        workspace = json.loads(metadata.stdout)
+        members = {
+            os.path.relpath(package["manifest_path"], workspace["workspace_root"]).replace(os.sep, "/")
+            for package in workspace["packages"]
+        }
+        if not members:
+            failure = ["no workspace members"]
+        for path in members - paths:
+            found[path] = manifest_problems(path)
+        for path in found.keys() - members - spikes - {"Cargo.toml"}:
+            found[path].append("not the root, a workspace member or a spike")
+
+    return [f"{path}: {problem}" for path in sorted(found) for problem in found[path]] + failure
 
 
 def manifest_problems(path):
@@ -97,40 +113,40 @@ def manifest_problems(path):
         return [f"cannot be read: {error}"]
 
     problems = []
-    workspace = data.get("workspace", {})
-    # `project` is the old name of `package`.
-    package = data.get("package", data.get("project"))
-    if "lints" in data:
-        problems.append("has a `lints` table")
-    if "lints" in workspace:
-        problems.append("has a `workspace.lints` table")
-    for label, table in (("package", package or {}), ("workspace", workspace)):
-        if "cargo-machete" in table.get("metadata", {}):
-            problems.append(f"has a `{label}.metadata.cargo-machete` table")
 
-    if package is not None:
+    def table(name, value, allowed=None):
+        """`value` if it is a table, with a note of each key that is not allowed."""
+        if not isinstance(value, dict):
+            problems.append(f"`{name}` is not a table")
+            return {}
+        for key in value:
+            if allowed is not None and key not in allowed:
+                problems.append(f"has `{name}{'.' if name else ''}{key}`, which is not an allowed key")
+        return value
+
+    top = table("", data, TOP_KEYS)
+    tables = {key: table(key, top[key], KEYS.get(key)) for key in TOP_KEYS if key in top}
+    for platform, value in tables.get("target", {}).items():
+        for key, dependencies in table(f"target.{platform}", value, DEPENDENCY_TABLES).items():
+            table(f"target.{platform}.{key}", dependencies)
+    if "dependencies" in tables.get("workspace", {}):
+        table("workspace.dependencies", tables["workspace"]["dependencies"])
+
+    if "package" in tables:
+        package = tables["package"]
+        # An older edition finds fewer tests by itself.
+        if package.get("edition") != "2024":
+            problems.append('needs `package.edition = "2024"`')
         # cargo-deny does not look at the licence of an unpublished crate, so a copied crate
         # with a licence of its own would get through.
         if package.get("publish") is not False:
             problems.append("needs `publish = false`")
-        if "license" in package:
-            problems.append("has `license`, a crate of ours has no licence of its own")
         if "license-file" in package:
             named = package["license-file"]
             ours = os.path.realpath(os.path.join(ROOT, "LICENSE"))
             folder = os.path.join(ROOT, os.path.dirname(path))
             if not isinstance(named, str) or os.path.realpath(os.path.join(folder, named)) != ours:
                 problems.append("has a `license-file` other than the root LICENSE")
-        for key in ("autotests", "autobenches", "autobins", "autoexamples"):
-            if package.get(key) is False:
-                problems.append(f"sets `package.{key}` to false")
-
-    for kind in ("lib", "bin", "test", "bench", "example"):
-        targets = data.get(kind, [])
-        for target in [targets] if isinstance(targets, dict) else targets:
-            for key in ("test", "doctest", "harness"):
-                if target.get(key) is False:
-                    problems.append(f"sets `{kind}.{key}` to false")
     return problems
 
 

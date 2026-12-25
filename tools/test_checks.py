@@ -28,8 +28,8 @@ BUILD_JOBS = "2"
 SPIKE = "spikes/stream-spike"
 NETEM_MANIFEST = "tools/netem/Cargo.toml"
 
-# The spike takes minutes to build, so its build folder is shared. Cargo judges a local crate by
-# the time of its files, so only one case at a time may build the spike, after touching its files.
+# The spike takes minutes to build, so the cases that build it share a build folder. Cargo judges
+# a local crate by the time of its files, so only one of them runs at a time, after touching them.
 SPIKE_LOCK = threading.Lock()
 SPIKE_BUILD = tempfile.mkdtemp(prefix="checks-spike-")
 atexit.register(shutil.rmtree, SPIKE_BUILD, ignore_errors=True)
@@ -48,6 +48,8 @@ TOOLS = (
     ("cargo-geiger", "cargo-geiger", "0.14.0"),
     ("gitleaks", "gitleaks", "8.30.1"),
 )
+
+NEEDS_SH = "the made-up tools are sh scripts, which Windows cannot start"
 
 BADLY_FORMATTED = "\nfn  planted_format ( ) {}\n"
 CLIPPY_WARNING = """
@@ -104,9 +106,6 @@ class Checks(unittest.TestCase):
             shutil.copymode(source, target)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
-        spike_target = os.path.join(self.copy, SPIKE, "target")
-        if os.path.isdir(os.path.dirname(spike_target)):
-            os.symlink(SPIKE_BUILD, spike_target, target_is_directory=True)
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.copy, env=self.env, check=True)
@@ -143,7 +142,7 @@ class Checks(unittest.TestCase):
                 for path, _, files in os.walk(os.path.join(self.copy, folder)):
                     for name in files:
                         os.utime(os.path.join(path, name))
-            return self.just(*args)
+            return self.just(*args, env=dict(self.env, CARGO_TARGET_DIR=SPIKE_BUILD))
 
     def assertFails(self, result, *texts):
         code, output = result
@@ -197,7 +196,10 @@ class Checks(unittest.TestCase):
 
     def test_format_rust(self):
         self.append("tools/netem/src/lib.rs", BADLY_FORMATTED)
-        self.assertFails(self.just("fmt"), "netem/src/lib.rs", "planted_format")
+        # The spikes are checked even though the workspace has failed.
+        self.assertFails(
+            self.just("fmt"), "netem/src/lib.rs", "planted_format", f"== cargo fmt, {SPIKE}/Cargo.toml",
+        )
 
     def test_format_spike(self):
         self.append(f"{SPIKE}/src/main.rs", BADLY_FORMATTED)
@@ -222,17 +224,21 @@ class Checks(unittest.TestCase):
 
     def test_lint_rust(self):
         self.append("tools/netem/src/lib.rs", CLIPPY_WARNING)
-        self.assertFails(self.just("lint"), "len_zero")
+        self.assertFails(self.just_with_spike("lint"), "len_zero", f"== cargo clippy, {SPIKE}/Cargo.toml")
 
     def test_lint_spike(self):
         self.append(f"{SPIKE}/src/main.rs", CLIPPY_WARNING)
-        self.assertFails(self.just_with_spike("lint"), "len_zero", "stream-spike")
+        result = self.just_with_spike("lint")
+        if sys.platform == "darwin":
+            self.assertFails(result, "len_zero", "stream-spike")
+        else:
+            self.assertPasses(result, "skipped, it builds only on macOS")
 
     # Tests
 
     def test_failing_test(self):
         self.write("tools/netem/tests/planted.rs", FAILING_TEST)
-        self.assertFails(self.just("test"), "planted_failure")
+        self.assertFails(self.just("test"), "planted_failure", "== guard self-checks")
 
     def test_failing_guard_check(self):
         self.replace(
@@ -266,7 +272,7 @@ class Checks(unittest.TestCase):
         self.add_crate("tools/copied", "copied", package='license = "GPL-3.0-only"\n')
         self.append(NETEM_MANIFEST, '\n[dependencies]\ncopied = { path = "../copied" }\n')
         self.update_lock()
-        self.assertFails(self.just("manifests"), "tools/copied/Cargo.toml: has `license`")
+        self.assertFails(self.just("manifests"), "tools/copied/Cargo.toml: has `package.license`")
 
     def test_uncovered_crate(self):
         self.add_crate("tools/stray", "stray", member=False)
@@ -276,8 +282,15 @@ class Checks(unittest.TestCase):
         )
 
     def test_manifest_switches(self):
+        # What the list allows passes.
+        self.append(
+            NETEM_MANIFEST,
+            "\n[features]\nunused = []\n\n[target.'cfg(unix)'.dev-dependencies]\n",
+        )
+        self.append("Cargo.toml", "\n[workspace.dependencies]\n\n[profile.release]\ndebug = 1\n")
         self.assertPasses(self.just("manifests"), "== manifests")
-        originals = {path: self.read(path) for path in ("Cargo.toml", NETEM_MANIFEST, f"{SPIKE}/Cargo.toml")}
+        spike = f"{SPIKE}/Cargo.toml"
+        originals = {path: self.read(path) for path in ("Cargo.toml", NETEM_MANIFEST, spike)}
 
         def after(path, extra):
             return path, originals[path] + extra
@@ -289,42 +302,92 @@ class Checks(unittest.TestCase):
         def in_package(line):
             return change(NETEM_MANIFEST, "publish = false\n", f"publish = false\n{line}\n")
 
+        def target(table, line):
+            name = 'name = "relay"\n' if table != "[lib]" else ""
+            return after(NETEM_MANIFEST, f"\n{table}\n{name}{line}\n")
+
         cases = [
-            ("has a `lints` table", after(NETEM_MANIFEST, '\n[lints.rust]\nunused = "allow"\n')),
-            ("has a `lints` table", after(f"{SPIKE}/Cargo.toml", '\n[lints.rust]\nunused = "allow"\n')),
-            ("has a `workspace.lints` table", after("Cargo.toml", '\n[workspace.lints.rust]\nunused = "allow"\n')),
-            ("has a `package.metadata.cargo-machete` table",
+            ("has `lints`", after(NETEM_MANIFEST, '\n[lints.rust]\nunused = "allow"\n')),
+            ("has `lints`", after(spike, '\n[lints.rust]\nunused = "allow"\n')),
+            ("has `workspace.lints`", after("Cargo.toml", '\n[workspace.lints.rust]\nunused = "allow"\n')),
+            ("has `package.metadata`",
              after(NETEM_MANIFEST, "\n[package.metadata.cargo-machete]\nignored = []\n")),
-            ("has a `workspace.metadata.cargo-machete` table",
+            ("has `workspace.metadata`",
              after("Cargo.toml", "\n[workspace.metadata.cargo-machete]\nignored = []\n")),
-            ("sets `lib.test` to false", after(NETEM_MANIFEST, "\n[lib]\ntest = false\n")),
-            ("sets `lib.doctest` to false", after(NETEM_MANIFEST, "\n[lib]\ndoctest = false\n")),
-            ("sets `lib.harness` to false", after(NETEM_MANIFEST, "\n[lib]\nharness = false\n")),
-            ("sets `test.harness` to false",
-             after(NETEM_MANIFEST, '\n[[test]]\nname = "relay"\nharness = false\n')),
-            ("sets `test.test` to false",
-             after(NETEM_MANIFEST, '\n[[test]]\nname = "relay"\ntest = false\n')),
-            ("sets `bin.test` to false",
-             after(NETEM_MANIFEST, '\n[[bin]]\nname = "b"\npath = "src/lib.rs"\ntest = false\n')),
-            ("sets `bench.test` to false",
-             after(NETEM_MANIFEST, '\n[[bench]]\nname = "b"\npath = "src/lib.rs"\ntest = false\n')),
-            ("sets `example.test` to false",
-             after(NETEM_MANIFEST, '\n[[example]]\nname = "e"\npath = "src/lib.rs"\ntest = false\n')),
-            ("sets `package.autotests` to false", in_package("autotests = false")),
-            ("sets `package.autobenches` to false", in_package("autobenches = false")),
-            ("sets `package.autobins` to false", in_package("autobins = false")),
-            ("sets `package.autoexamples` to false", in_package("autoexamples = false")),
+            ("has `package.rust-version`", in_package('rust-version = "1.0"')),
+            ('needs `package.edition = "2024"`', change(NETEM_MANIFEST, '"2024"', '"2015"')),
+            ('needs `package.edition = "2024"`', change(NETEM_MANIFEST, 'edition = "2024"\n', "")),
+            ("has `package.autolib`", in_package("autolib = false")),
+            ("has `package.autotests`", in_package("autotests = false")),
+            ("has `package.autobenches`", in_package("autobenches = false")),
+            ("has `package.autobins`", in_package("autobins = false")),
+            ("has `package.autoexamples`", in_package("autoexamples = false")),
+            *(
+                (f"has `{table.strip('[]')}`", target(table, line))
+                for table in ("[lib]", "[[test]]")
+                for line in (
+                    'path = "src/relay.rs"', 'required-features = ["missing"]', "test = false",
+                    "doctest = false", "harness = false",
+                )
+            ),
+            ("has `bin`", target("[[bin]]", 'path = "src/lib.rs"')),
+            ("has `bench`", target("[[bench]]", 'path = "src/lib.rs"')),
+            ("has `example`", target("[[example]]", 'path = "src/lib.rs"')),
+            ("has `target.cfg(unix).lib`", after(spike, "\n[target.'cfg(unix)'.lib]\ntest = false\n")),
+            ("has `project`", change(spike, "[package]", "[project]")),
             ("needs `publish = false`", change(NETEM_MANIFEST, "publish = false\n", "")),
-            ("needs `publish = false`", change(f"{SPIKE}/Cargo.toml", "publish = false\n", "")),
-            ("has `license`", in_package('license = "MIT"')),
+            ("needs `publish = false`", change(spike, "publish = false\n", "")),
+            ("has `package.license`", in_package('license = "MIT"')),
             ("has a `license-file` other than the root LICENSE",
              change(NETEM_MANIFEST, '"../../LICENSE"', '"COPYING"')),
         ]
         for message, (path, text) in cases:
-            with self.subTest(message=message, path=path):
+            with self.subTest(message=message, text=text[-60:]):
                 self.write(path, text)
                 self.assertFails(self.just("manifests"), f"{path}: {message}")
                 self.write(path, originals[path])
+
+    def test_manifest_wrong_type(self):
+        spike = f"{SPIKE}/Cargo.toml"
+        package = '[package]\nname = "s"\nversion = "0.1.0"\nedition = "2024"\npublish = false\n'
+        cases = [
+            (spike, 'package = "x"\n', "`package` is not a table"),
+            (spike, f"workspace = 3\n{package}", "`workspace` is not a table"),
+            (spike, f"dependencies = 3\n{package}", "`dependencies` is not a table"),
+            (spike, f"{package}[target]\n'cfg(unix)' = 3\n", "`target.cfg(unix)` is not a table"),
+            (spike, f'test = ["x"]\n{package}', "has `test`"),
+            (NETEM_MANIFEST, 'package = "x"\n', "`package` is not a table"),
+            ("Cargo.toml", "workspace = 3\n", "`workspace` is not a table"),
+        ]
+        originals = {path: self.read(path) for path, _, _ in cases}
+        for path, text, message in cases:
+            with self.subTest(path=path, message=message):
+                self.write(path, text)
+                code, output = self.just("manifests")
+                self.assertFails((code, output), f"{path}: {message}")
+                self.assertNotIn("Traceback", output)
+                self.write(path, originals[path])
+
+    def test_netem_test_switched_off(self):
+        self.add_netem_user("dependencies")
+        self.append(
+            NETEM_MANIFEST,
+            '\n[[test]]\nname = "dependents"\nrequired-features = ["missing"]\n',
+        )
+        # The test that keeps netem out of products no longer runs, so this check has to notice.
+        self.assertPasses(self.just("test"), "== cargo test")
+        self.assertFails(self.just("manifests"), f"{NETEM_MANIFEST}: has `test`")
+
+    def test_manifest_path_not_ascii(self):
+        self.add_crate("tools/stray-\u00e9", "stray", member=False)
+        # A system whose own encoding is not UTF-8. The output stays UTF-8, to read it here.
+        env = dict(
+            self.env, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", PYTHONIOENCODING="utf-8",
+        )
+        self.assertFails(
+            self.just("manifests", env=env),
+            "tools/stray-\u00e9/Cargo.toml: not the root, a workspace member or a spike",
+        )
 
     def test_manifests_nothing_to_check(self):
         root = self.read("Cargo.toml")
@@ -359,6 +422,7 @@ class Checks(unittest.TestCase):
             file.write(f"#!/bin/sh\necho '{program} {version}'\n")
         os.chmod(path, 0o755)
 
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
     def test_wrong_version(self):
         folder, env = self.fake_tools()
         self.assertPasses(self.just("tools", env=env), "== tools in ")
@@ -369,6 +433,7 @@ class Checks(unittest.TestCase):
                     self.assertFails(self.just("tools", env=env), f"wrong version: {name}", version)
                 self.fake(folder, program, version)
 
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
     def test_missing_tool(self):
         folder, env = self.fake_tools()
         for name, program, version in TOOLS:
@@ -404,20 +469,23 @@ def run(names):
         started = time.monotonic()
         result = unittest.TestResult()
         case.run(result)
-        state = "ok" if result.wasSuccessful() else "FAIL"
+        state = "FAIL" if not result.wasSuccessful() else "skip" if result.skipped else "ok"
         print(f"{state:4} {case.id().rsplit('.', 1)[-1]} ({time.monotonic() - started:.0f} s)", flush=True)
         return result
 
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         results = list(pool.map(one, cases))
-    failed = 0
+    failed = skipped = 0
     for result in results:
         for case, trace in result.failures + result.errors:
             print(f"\n===== {case.id()}\n{trace}")
         failed += not result.wasSuccessful()
-    print(f"\n{len(cases) - failed} of {len(cases)} cases passed in {time.monotonic() - started:.0f} s")
-    sys.exit(1 if failed else 0)
+        skipped += bool(result.skipped) and result.wasSuccessful()
+    passed = len(cases) - failed - skipped
+    seconds = time.monotonic() - started
+    print(f"\n{passed} of {len(cases)} cases passed, {skipped} skipped, in {seconds:.0f} s")
+    sys.exit(1 if failed or not passed else 0)
 
 
 if __name__ == "__main__":

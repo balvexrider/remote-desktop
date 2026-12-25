@@ -24,34 +24,41 @@ tools:
 manifests:
     @python3 -B tools/checks.py manifests
 
+# Every part of fmt, lint and test runs, so that one failure does not hide the next.
 fmt:
-    @echo "== cargo fmt"
-    cargo fmt --all --check
-    @for manifest in spikes/*/Cargo.toml; do \
+    @failed=0; \
+    echo "== cargo fmt"; \
+    cargo fmt --all --check || failed=1; \
+    for manifest in spikes/*/Cargo.toml; do \
         if [ ! -f "$manifest" ]; then echo "no spikes/*/Cargo.toml found"; exit 1; fi; \
         echo "== cargo fmt, $manifest"; \
-        cargo fmt --manifest-path "$manifest" --all --check || exit 1; \
-    done
+        cargo fmt --manifest-path "$manifest" --all --check || failed=1; \
+    done; \
+    exit $failed
 
 lint:
-    @echo "== cargo clippy"
-    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    @for manifest in spikes/*/Cargo.toml; do \
+    @failed=0; \
+    echo "== cargo clippy"; \
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings || failed=1; \
+    for manifest in spikes/*/Cargo.toml; do \
         if [ ! -f "$manifest" ]; then echo "no spikes/*/Cargo.toml found"; exit 1; fi; \
         if [ "$manifest" = spikes/stream-spike/Cargo.toml ] && [ "{{ os() }}" != macos ]; then \
             echo "== cargo clippy, $manifest: skipped, it builds only on macOS"; \
             continue; \
         fi; \
         echo "== cargo clippy, $manifest"; \
-        cargo clippy --manifest-path "$manifest" --workspace --all-targets --all-features --locked -- -D warnings || exit 1; \
-    done
+        cargo clippy --manifest-path "$manifest" --workspace --all-targets --all-features --locked -- -D warnings || failed=1; \
+    done; \
+    exit $failed
 
 # `args` go to cargo test.
 test *args:
-    @echo "== cargo test"
-    cargo test --workspace --all-features --locked {{ args }}
-    @echo "== guard self-checks"
-    python3 -B .claude/hooks/test_guard.py
+    @failed=0; \
+    echo "== cargo test"; \
+    cargo test --workspace --all-features --locked {{ args }} || failed=1; \
+    echo "== guard self-checks"; \
+    python3 -B .claude/hooks/test_guard.py || failed=1; \
+    exit $failed
 
 # Shows that each check fails for its own fault. `names` picks some of the cases.
 test-checks *names:
