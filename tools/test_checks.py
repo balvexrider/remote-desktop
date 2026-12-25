@@ -347,8 +347,9 @@ class Checks(unittest.TestCase):
     # Coverage
 
     def test_low_coverage(self):
-        # Far more lines than netem has, and no test runs one of them.
-        lines = "    x += 1;\n" * 1000
+        # About 40 lines that no test runs, which leaves some 73% covered. Many more would still fail
+        # with a far lower limit.
+        lines = "    x += 1;\n" * 37
         self.append(
             "tools/netem/src/lib.rs",
             f"\n/// Planted.\npub fn planted(mut x: u64) -> u64 {{\n{lines}    x\n}}\n",
@@ -369,14 +370,14 @@ class Checks(unittest.TestCase):
         self.write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = []\nexclude = ["spikes", "tools"]\n')
         # Without members there is nothing that Cargo.lock could be locked to.
         os.remove(os.path.join(self.copy, "Cargo.lock"))
-        self.assertFails(self.just("coverage"), "recipe `coverage` failed")
+        self.assertFails(self.just("coverage"), "no crates to be measured for coverage", "recipe `coverage` failed")
 
     # Miri and fuzzing
 
     def cargo_stand_in(self):
         """A `cargo` that only says what it is given. rustup might download the real nightly."""
         folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder)
+        os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "cargo")
         with open(path, "w", encoding="utf-8", newline="\n") as file:
             file.write('#!/bin/sh\necho "cargo was given: $*"\n')
@@ -386,6 +387,8 @@ class Checks(unittest.TestCase):
     def assertOnlyWith(self, recipe, args, message, code):
         """The recipe stops with `message`, until a file that is not yet tracked has `code`."""
         env = self.cargo_stand_in()
+        # A setting with which git refuses to search untracked files, unless it is told otherwise.
+        self.git("config", "submodule.recurse", "true")
         result = self.just(recipe, *args, env=env)
         self.assertFails(result, message)
         self.assertNotIn("cargo was given", result[1])
@@ -414,6 +417,29 @@ class Checks(unittest.TestCase):
             "fuzz", ["run", "planted"], "no crate has a fuzz target",
             "#![no_main]\nlibfuzzer_sys::fuzz_target!(|data: &[u8]| {});\n",
         )
+
+    def test_search_cannot_read(self):
+        """git grep says what it cannot read, and then answers as if it had found nothing."""
+        source = "tools/netem/src"
+        for path, closed in ((f"{source}/closed.rs",) * 2, (f"{source}/closed/inner.rs", f"{source}/closed")):
+            with self.subTest(closed=closed):
+                self.write(path, "// Planted.\n")
+                full = os.path.join(self.copy, closed)
+                mode = os.stat(full).st_mode
+                os.chmod(full, 0)
+                try:
+                    if os.access(full, os.R_OK):
+                        self.skipTest("the permission does not stop this user from reading")
+                    env = self.cargo_stand_in()
+                    for recipe in ("miri", "fuzz"):
+                        result = self.just(recipe, env=env)
+                        self.assertFails(result, "Permission denied", "cannot search the Rust files")
+                        self.assertNotIn("no crate has", result[1])
+                        self.assertNotIn("cargo was given", result[1])
+                finally:
+                    # Or the copy could not be removed.
+                    os.chmod(full, mode)
+                os.remove(os.path.join(self.copy, path))
 
     # Dependencies
 

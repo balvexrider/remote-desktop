@@ -107,15 +107,18 @@ coverage:
 # Miri and fuzzing are not part of `check`. Each recipe looks in the Rust files, untracked ones too,
 # for what it is there for, so it starts to run when there is some. Any use of the word counts, so
 # that a doubt runs the tool. Spikes are thrown away, so their unsafe code does not count.
+# `git grep` answers "none" for what it cannot read, so anything it says means that it does not know.
 miri *args:
-    @found=0; git grep --untracked -qwF unsafe -- '*.rs' ':(exclude)spikes' || found=$?; \
+    @found=0; said="$(git grep --no-recurse-submodules --untracked -qwF unsafe -- '*.rs' ':(exclude)spikes' 2>&1)" || found=$?; \
+    if [ -n "$said" ]; then echo "$said"; found=2; fi; \
     if [ $found = 1 ]; then echo 'no crate has `unsafe` code, so there is nothing for Miri to check'; exit 1; fi; \
     if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
     echo "== cargo miri"; \
     cargo +{{ nightly }} miri {{ args }}
 
 fuzz *args:
-    @found=0; git grep --untracked -qF 'fuzz_target!' -- '*.rs' || found=$?; \
+    @found=0; said="$(git grep --no-recurse-submodules --untracked -qF 'fuzz_target!' -- '*.rs' 2>&1)" || found=$?; \
+    if [ -n "$said" ]; then echo "$said"; found=2; fi; \
     if [ $found = 1 ]; then echo "no crate has a fuzz target, so there is nothing to fuzz"; exit 1; fi; \
     if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
     echo "== cargo fuzz"; \
