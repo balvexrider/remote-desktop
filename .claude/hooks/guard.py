@@ -14,7 +14,8 @@ Denies:
   5. changes to the guard itself (.claude/settings*.json, .claude/hooks/) outside a step worktree:
      editing, removing or moving it, and checkout, switch, reset, merge, rebase, pull, cherry-pick,
      revert, read-tree, stash pop, apply, am or patch in the live checkout that would replace it
-  6. skipping the pre-commit hook or switching it off, by options of `git commit` and by git config
+  6. skipping the pre-commit hook or switching it off, by options of `git commit` and by git config,
+     also from the environment
 Reminds the agent to run `just check` before every git commit.
 
 It is a safety net for well-meaning agents, backed by server-side branch protection
@@ -137,7 +138,7 @@ CARGO_READ = {
     "--version", "-V",
 }
 JUST_READ = {"check", "check-all", "test", "bench", "fuzz", "miri", "lint", "audit", "deny", "--list", "-l",
-             "fmt", "deps", "secrets", "coverage", "tools", "manifests", "geiger", "test-checks"}
+             "fmt", "deps", "secrets", "coverage", "tools", "manifests", "geiger", "test-checks", "--only", "--staged"}
 WRITERS = {"ed", "ex", "rm", "mv", "cp", "touch", "mkdir", "rmdir", "tee", "truncate", "dd", "install", "ln",
            "chmod", "chown", "patch", "unzip", "tar", "rsync"}
 KEYWORDS = {"!", "{", "}", "then", "do", "else", "elif", "if", "while", "until"}
@@ -815,7 +816,7 @@ def review_allows(cmd, words, cwd):
         locked = any(a in ("--locked", "--frozen") for a in args) or sub in ("version", "--version", "-V", "tree", "deny", "audit", "machete", "geiger")
         return sub in CARGO_READ and locked
     if cmd == "just":
-        return all(a in JUST_READ for a in args if not a.startswith("-")) and bool(args)
+        return all(a in JUST_READ for a in args) and bool(args)  # options too, such as --fmt and --justfile
     if cmd in ("flutter", "dart"):
         sub = args[0] if args else ""
         return sub in ("analyze", "test", "doctor", "--version") or (sub == "format" and "--output=none" in args) \
@@ -956,7 +957,7 @@ def skips_hook(args):
     """True when these options of `git commit` leave out the pre-commit hook. Git accepts --no-ver for --no-verify."""
     i = 0
     while i < len(args) and args[i] != "--":
-        if re.match(r"-[^-mFCctSu]*n|--no-v", args[i]):
+        if re.match(r"-[^-mFCctSu]*n|--no-v(?!erb)", args[i]):
             return True
         # The next word is the value, as in -am "-n".
         i += 2 if re.fullmatch(r"-[^-mFCctSu]*[mFCct]", args[i]) or args[i] in COMMIT_VALUE_OPTS else 1
@@ -1357,7 +1358,8 @@ def check_words(words, targets, cwd, env, results, depth):
         if key and GIT_CONFIG_PUSH_KEY.match(key):
             raise Deny(f"setting `{key}` changes where pushes go. Push a step branch by name (CLAUDE.md).")
         if config.get("core.hookspath", ".githooks") != ".githooks" or sub == "config" and turns_hook_off(rest[1:]) \
-                or sub == "commit" and skips_hook(rest[1:]):
+                or sub == "commit" and (skips_hook(rest[1:]) or any(k.startswith("GIT_CONFIG") for k in env)
+                                        or any(GIT_CONFIG_INCLUDE_KEY.match(k) for k in config)):
             raise Deny("this would switch off or skip the pre-commit hook, which checks format, lint and secrets. "
                        "Fix what it reports, or tell the owner when the hook itself is wrong.")
         if sub in ("send-pack", "http-push"):

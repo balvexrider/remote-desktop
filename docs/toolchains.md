@@ -55,7 +55,7 @@ cargo +1.101.0 install --locked --root ~/.local --features vendored-openssl carg
 ## Changing a version
 
 1. Read the release notes, and check that the licence is still the same.
-2. Change the version here, in `tools/checks.py`, and for Rust in `rust-toolchain.toml`.
+2. Change the version here, in `tools/checks.py` and in `tools/test_checks.py`. For Rust also change `rust-toolchain.toml`, and for the nightly toolchain the `justfile`.
 3. For cargo-audit, cargo-machete and gitleaks, look at the messages in which they say that they left something out. `tools/checks.py` searches their output for them, and a new version may word them differently.
 4. Run `just check` and `just test-checks`.
 

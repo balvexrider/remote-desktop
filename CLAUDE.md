@@ -99,8 +99,8 @@ Steps 1.1 to 1.4 of Phase 1 are committed directly to `main`, each reviewed by `
 `just check` is the single command for every local check (section 2.6 of the guide). It stops at the first failure.
 
 - `just check-all` runs every check and names those that failed.
-- `just fmt`, `lint`, `deps`, `secrets`, `test`, `coverage`, `manifests` and `tools` each run one check. `just lint` and `just fmt` change no file. `cargo fmt --all` formats the code.
-- `just test-checks` shows that each check fails for its own fault. Run it after a change to `justfile`, `tools/checks.py`, the hook or the configuration of a tool. It takes several minutes, and `just test-checks NAME` runs one case.
+- `just fmt`, `lint`, `deps`, `secrets`, `test`, `coverage`, `manifests` and `tools` each run one check. `just lint` and `just fmt` change no file. `cargo fmt --all` formats the workspace, `cargo fmt --all --manifest-path spikes/NAME/Cargo.toml` a spike, and `shfmt -w -i 4 .githooks/pre-commit` the hook.
+- `just test-checks` shows that each check fails for its own fault. Run it after a change to `justfile`, `tools/checks.py`, the hook or the configuration of a tool. It takes several minutes, and `just test-checks NAME` runs one case. In a review worktree the guard allows only the form `python3 -B tools/test_checks.py NAME` for that.
 - `just geiger` reports unsafe code. `just miri` and `just fuzz` stop with a message until there is something for them to run on.
 - `just setup` turns on the pre-commit hook, once for each clone. Agents never skip the hook or switch it off.
 
