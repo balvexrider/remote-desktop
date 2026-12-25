@@ -361,10 +361,8 @@ class Checks(unittest.TestCase):
             '[advisories]\nignore = ["RUSTSEC-2021-0003"]\n\n[database]\nfetch = false\nstale = true\n\n'
             "[yanked]\nenabled = false\n"
         )
-        # A Cargo home of its own, with a copy of the database. The real one is only read.
+        # A Cargo home of its own, so that the real one is not written to.
         home = os.path.join(self.tmp, "cargo-home")
-        real = self.env.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
-        shutil.copytree(os.path.join(real, "advisory-db"), os.path.join(home, "advisory-db"))
         for path, env in (
             (".cargo/audit.toml", self.env),
             (os.path.join(home, "audit.toml"), dict(self.env, CARGO_HOME=home)),
@@ -393,6 +391,17 @@ class Checks(unittest.TestCase):
                 self.assertFails(
                     self.just("deps", "--only", part), said, f"cargo {part} for Cargo.lock {problem}",
                 )
+
+    def test_audit_index_not_updated(self):
+        # An address that is no address, so the real tool fails at once, and goes on to succeed.
+        self.write(
+            ".cargo/config.toml",
+            '[source.crates-io]\nreplace-with = "broken"\n\n[source.broken]\nregistry = "not-an-address"\n',
+        )
+        self.assertFails(
+            self.just("deps", "--only", "audit"),
+            "couldn't update crates.io index", "cargo audit for Cargo.lock has not checked everything",
+        )
 
     @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
     def test_audit_old_index(self):
@@ -530,7 +539,7 @@ class Checks(unittest.TestCase):
                     # A group of its own, to signal it as a terminal signals its foreground group.
                     checks = subprocess.Popen(
                         [sys.executable, "-B", "tools/checks.py", "deps", "--only", part], cwd=self.copy,
-                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                         start_new_session=True,
                         # A shell may have started the tests with the signal ignored.
                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
@@ -542,8 +551,11 @@ class Checks(unittest.TestCase):
                         time.sleep(0.1)
                     os.killpg(checks.pid, number)
                     # Well before the tools end by themselves.
-                    self.assertNotEqual(checks.wait(timeout=30), 0)
+                    output, _ = checks.communicate(timeout=30)
+                    self.assertNotEqual(checks.returncode, 0)
                     self.assertGone(pids)
+                    # Said before the tool ran, as nothing is printed after an interrupt.
+                    self.assertIn("is shown when it ends", output)
 
     def test_unused_dependency(self):
         self.add_crate("tools/spare", "planted-spare", member=False)

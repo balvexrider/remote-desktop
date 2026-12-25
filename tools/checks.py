@@ -95,6 +95,9 @@ def tool_problems(tool, *command, unchecked=()):
     look for that, the output is kept in a file and shown when the tool has ended or was stopped.
     """
     problems = []
+    if unchecked:
+        # Or a slow run, such as a first download, would look like a hang.
+        print(f"The output of {tool} is shown when it ends, so it may be silent for minutes.", flush=True)
     with tempfile.TemporaryFile() if unchecked else contextlib.nullcontext() as kept:
         try:
             done = run(*command, stdout=kept, stderr=kept, timeout=TOOL_LIMIT)
@@ -107,7 +110,7 @@ def tool_problems(tool, *command, unchecked=()):
             output = kept.read().decode("utf-8", "replace")
             print(output, end="", flush=True)
             problems += [
-                f"{tool} has not checked everything, its output has: {text}"
+                f"{tool} has not checked everything, its output has: {text.strip()}"
                 for text in unchecked
                 if text in output
             ]
@@ -296,8 +299,10 @@ def deps_audit():
         print(f"== cargo audit, {lock}", flush=True)
         problems += tool_problems(
             f"cargo audit for {lock}", "cargo", "audit", "--deny", "yanked", "--file", lock,
-            # It only warns, even when told to deny yanked crates. The second means old data.
-            unchecked=("couldn't check if the package is yanked", "Failed to download crates.io index"),
+            # It only warns, even when told to deny yanked crates. It says "couldn't" of each check,
+            # update, opening or download it gave up on, and the other means old data. One that is
+            # in the title of an advisory fails too, which is the safe side.
+            unchecked=("couldn't ", "Failed to download crates.io index"),
         )
     return problems
 
