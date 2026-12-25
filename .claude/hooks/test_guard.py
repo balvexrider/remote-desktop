@@ -95,7 +95,15 @@ LOCKED = {name: commit_files("l-" + str(i), "docs/x.md", name) for i, name in en
     ".github/rulesets/main.json", ".github/RULESETS/main.json", ".github/CODEOWNERS", "docs/CODEOWNERS",
     "CLAUDE.md", "core/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", ".claude/agents/x.md",
     ".github/workflows/ci.yml", ".github/actions/x/action.yml", "docs/development-guide.md", "docs/adr/0003-x.md",
-    "justfile", "deny.toml", ".justfile", ".deny.toml", ".gitleaks.toml", ".gitleaksignore", ".pre-commit-config.yaml"))}
+    "justfile", "deny.toml", ".justfile", ".deny.toml", ".gitleaks.toml", ".gitleaksignore", ".pre-commit-config.yaml",
+    "rust-toolchain", "rust-toolchain.toml", "core/rust-toolchain.toml", "rustfmt.toml", ".rustfmt.toml", "clippy.toml",
+    "core/.clippy.toml", ".cargo/config.toml", "core/.cargo/config.toml", ".cargo/audit.toml", ".gitattributes",
+    "core/.gitattributes", ".githooks/pre-commit", ".githooks/x", "tools/checks.py", "tools/test_checks.py",
+    "deny.exceptions.toml", "core/.deny.exceptions.toml", "tools/netem/tests/dependents.rs", "docs/toolchains.md"))}
+# Names close to a locked one, and the manifests, which ADR 0002 leaves to the lead.
+M_FREE = {name: commit_files("f-" + str(i), name) for i, name in enumerate((
+    "Cargo.toml", "Cargo.lock", "tools/netem/Cargo.toml", "tools/checks_extra.py", "core/tools/checks.py",
+    "tools/netem/tests/relay.rs", "docs/toolchains-old.md", "docs/cargo/config.toml", "my-clippy.toml"))}
 M_FOLDER = commit_files("m-folder", ".claude", base=EMPTY)
 M_RENAME = commit_files("m-rename", move=(".claude/hooks/guard.py", "old-guard.py"))
 M_ROLLBACK = commit_files("m-rollback", ".claude/hooks/guard.py", "docs/b.md", text="old")
@@ -451,7 +459,13 @@ cases = [
     ("cargo test in review allowed", A(bash("cargo test --locked 2>&1", cwd=REVIEW))),
     ("cargo clippy in review allowed", A(bash("cargo clippy --locked -- -D warnings", cwd=REVIEW))),
     ("cargo fmt --check in review allowed", A(bash("cargo fmt --check", cwd=REVIEW))),
-    ("just check in review allowed", A(bash("just check", cwd=REVIEW))),
+    *[(f"just {r} in review allowed", A(bash(f"just {r}", cwd=REVIEW))) for r in (
+        "check", "fmt", "deps", "deps --only audit", "secrets", "secrets --staged", "coverage", "tools", "manifests", "geiger", "test-checks")],
+    *[(f"just {r} in review", D(bash(f"just {r}", cwd=REVIEW))) for r in (
+        "setup", "pre-commit", "check setup", "--fmt", "--init", "--justfile=/tmp/x/justfile check", "check --justfile=/tmp/x/justfile",
+        "-f/tmp/x/justfile check", "-d/tmp/x check", "secrets '--staged; touch x'", "deps '--only audit; touch x'", "--set nightly x check",
+        "--dry-run check", "--command touch x", "--choose", "--edit")],
+    *[(f"just {r} in review allowed", A(bash(f"just {r}", cwd=REVIEW))) for r in ("--list", "-l")],
     ("flutter analyze in review allowed", A(bash("flutter analyze", cwd=REVIEW))),
     ("dart format check in review allowed", A(bash("dart format --output=none --set-exit-if-changed .", cwd=REVIEW))),
     ("python test script in review allowed", A(bash("PYTHONDONTWRITEBYTECODE=1 python3 .claude/hooks/test_guard.py", cwd=REVIEW))),
@@ -778,6 +792,7 @@ cases = [
     ("merge an unknown commit", says(merge("0" * 40), "cannot be read")),
     ("merge with nothing to merge", says(merge(M_EMPTY), "cannot be read")),
     *[(f"merge a change to {name}", says(merge(sha), "The owner merges")) for name, sha in LOCKED.items()],
+    *[(f"lead merges a change to {name}, allowed", A(merge(sha))) for name, sha in M_FREE.items()],
     ("merge that turns .claude into a file", says(merge(M_FOLDER), "The owner merges")),
     ("GitHub's answer is read", asked('{"data":{"repository":{"ref":{"target":{"oid":"abc"}},"pullRequest":{"state":"OPEN"}}}}')
      == ("abc", {"state": "OPEN"})),
@@ -966,7 +981,35 @@ cases = [
     # commit reminder
     ("commit gets reminder", "just check" in json.dumps(bash("git commit -m 'feat: x'") or {})),
     ("a shifted sum gets the right reason", says(bash("echo $((1<<4))"), "cannot be told apart from a heredoc")),
+    ("the reminder no longer waits for step 1.6", "step 1.6" not in json.dumps(bash("git commit -m 'feat: x'"))),
     ("commit is not blocked", A(bash("git commit -m 'feat: x'"))),
+    # the pre-commit hook
+    *[(f"skips the hook: {c!r}", says(bash(c), "pre-commit hook")) for c in (
+        "git commit --no-verify -m x", "git commit -m x --no-verify", "git commit --no-ver -m x", "git commit --no-v -m x",
+        "git commit -n -m x", "git commit -nm x", "git commit -anm x", "git commit -m x -n", "git commit -am x -n",
+        "git commit --amend --no-edit -n", "git commit -F msg.txt -n", "git commit --message x -n", "git commit --message=x -n",
+        "git commit -mx -n", "git -C /r commit -n -m x", "git add . && git commit -nm x",
+        "git config core.hooksPath /dev/null", "git config --local core.hooksPath other", "git config core.hookspath ''",
+        "git config set core.hooksPath other", "git config --unset core.hooksPath", "git config --unset-all core.hooksPath",
+        "git config --unse core.hooksPath", "git config unset core.hooksPath", "git config --add core.hooksPath other",
+        "git config core.hooksPath .githooks other", "git config --global core.hooksPath other",
+        "git config --remove-section core", "git config --remove-sec core", "git config remove-section core",
+        "git config --rename-section core old", "git config rename-section core old", "git config --rename-section x core",
+        "git -c core.hooksPath=/dev/null commit -m x", "git -c core.hookspath= commit -m x", "git -c core.hooksPath commit -m x",
+        "git --config-env core.hooksPath=X commit -m x", "git --config-env=core.hooksPath=X commit -m x",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+        "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; git commit -m x",
+        "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='/dev/null'\" git commit -m x", "GIT_CONFIG_GLOBAL=/tmp/x git commit -m x",
+        "env GIT_CONFIG_COUNT=1 git commit -m x",
+        "git -c include.path=/tmp/x.cfg commit -m x", "git -c includeIf.gitdir:/.path=/tmp/x.cfg commit -m x")],
+    *[(f"keeps the hook, allowed: {c!r}", A(bash(c))) for c in (
+        "git commit -m '-n'", "git commit -am '-n'", "git commit -m --no-verify", "git commit -m 'docs: explain --no-verify'",
+        "git commit --message -n", "git commit -mn", "git commit -m x -- -n", "git commit -uno -m x", "git commit --no-edit --amend",
+        "git commit --no-verbose -m x", "GIT_CONFIG_COUNT=1 git status", "GIT_AUTHOR_DATE=now git commit -m x",
+        "git commit --no-gpg-sign -m x", "git config core.hooksPath .githooks", "git config --local core.hooksPath .githooks",
+        "git config set core.hooksPath .githooks", "git config core.hooksPath", "git config --get core.hooksPath",
+        "git config get core.hooksPath", "git -c core.hooksPath=.githooks commit -m x", "git config --remove-section branch.x",
+        "git config core.editor vi")],
     # robustness
     ("unbalanced quotes do not crash", isinstance(bash("echo 'unterminated"), (dict, type(None)))),
 ]

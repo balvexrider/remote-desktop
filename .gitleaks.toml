@@ -1,0 +1,17 @@
+# The rules of the secret scan, for `just secrets`. The default rules skip some files by their
+# path, this one too, so a secret in here is not found.
+[extend]
+useDefault = true
+
+# A made-up value in the guard's tests. The whole line has to match, in this file only, so that
+# neither another secret beside it nor the same value elsewhere gets through. The text that gitleaks
+# compares starts with the end of the line before.
+[[allowlists]]
+description = "The made-up TURN secret in the tests of the guard"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^\.claude/hooks/test_guard\.py$''']
+regexTarget = "line"
+regexes = [
+    '''^\n?    \("turn secret", D\(write\("/r/turnserver\.conf", "static-auth-" \+ "secret=abcdef0123456789"\)\)\),$''',
+]

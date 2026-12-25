@@ -34,7 +34,14 @@ On 24 December 2026 the owner asked for merges and other routine work to run wit
    - `.github/rulesets/`, `.github/workflows/`, `.github/actions/` and any CODEOWNERS file
    - `justfile` and `deny.toml` (also with a dot in front), `.gitleaks.toml`, `.gitleaksignore` and `.pre-commit-config.yaml`.
 
-   Steps 1.6, 1.7 and 4.10 add any other file that decides whether a check passes.
+   Step 1.6 added these, because each one decides whether a check passes:
+   - `rust-toolchain` and `rust-toolchain.toml`, `rustfmt.toml` and `clippy.toml` (also with a dot in front), `deny.exceptions.toml` (also with a dot in front), and everything in a `.cargo` folder
+   - `.gitattributes`, which can hide a file from tools that read changes through git, and everything in a `.githooks` folder
+   - `tools/checks.py`, `tools/test_checks.py`, `tools/netem/tests/dependents.rs` and `docs/toolchains.md`.
+
+   `Cargo.toml` files are an exception, which the owner agreed to on 25 December 2026. Such a file can switch a check off, but nearly every new crate and dependency changes one, so the lead agent may merge it. In return `just manifests`, whose code is in the locked `tools/checks.py`, refuses every key that is not on its list, and the correctness reviewer looks at the settings that it cannot judge. A new key on that list needs the owner's merge.
+
+   Steps 1.7 and 4.10 add any other file that decides whether a check passes.
 6. All other use of `gh` goes through a short list of allowed commands and API writes. Merging any other way, approving, releasing, reading tokens, changing settings and deleting comments are not on it. The one GraphQL change on the list resolves a review thread. Only the lead agent uses it, after the reviewer who opened the thread has confirmed the fix, and never on a thread the owner opened.
 7. When a review finds a Critical or High problem in work that is not merged, the lead agent fixes it without waiting for the owner. It tells the owner at once about a Critical finding, and in the next summary about a High one. The same applies when a test or CI check fails, or the judge returns FAIL or NOT VERIFIED, on work that is not merged. Guide section 4.3 lists when the lead agent still stops and asks.
 8. A Medium finding that is not about security may stay open without asking the owner first. It needs a reason, a target step and the judge's agreement, and the summary to the owner lists it. The owner agreed to this and to the rule on failed checks on 24 December 2026. Leaving a security weakness open stays with the owner, whatever its severity.

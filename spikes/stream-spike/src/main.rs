@@ -53,13 +53,23 @@ fn synthetic_source(tx: SyncSender<RawFrame>, dropped: Arc<AtomicU64>) {
             for col in 0..W {
                 // word-like runs of 6x14 px "letters" with 3 px gaps; every 5th cell is a space
                 let cell = col / 9;
-                let glyph = in_glyph_band && col > 80 && col < 80 + 9 * (60 + (line * 37) % 120) && col % 9 < 6 && (cell * 7 + line * 13) % 5 != 0;
+                let glyph = in_glyph_band
+                    && col > 80
+                    && col < 80 + 9 * (60 + (line * 37) % 120)
+                    && col % 9 < 6
+                    && (cell * 7 + line * 13) % 5 != 0;
                 y[row * W + col] = if glyph { 30 } else { 235 };
             }
         }
         uv.fill(128);
         let yuv = YUVBuffer::from_vec(i420.clone(), W, H);
-        if tx.try_send(RawFrame { yuv, captured: Instant::now() }).is_err() {
+        if tx
+            .try_send(RawFrame {
+                yuv,
+                captured: Instant::now(),
+            })
+            .is_err()
+        {
             dropped.fetch_add(1, Relaxed);
         }
         t += 1;
@@ -93,13 +103,25 @@ mod screen {
                 return;
             }
             let captured = Instant::now();
-            let Some(pb) = sample.pixel_buffer() else { return };
-            let Ok(g) = pb.lock(CVPixelBufferLockFlags::READ_ONLY) else { return };
+            let Some(pb) = sample.pixel_buffer() else {
+                return;
+            };
+            let Ok(g) = pb.lock(CVPixelBufferLockFlags::READ_ONLY) else {
+                return;
+            };
             // NV12 from ScreenCaptureKit (GPU converts colour), deinterleaved to I420 for OpenH264.
             let (w, h) = (g.width(), g.height());
             let (ys, uvs) = (g.bytes_per_row_of_plane(0), g.bytes_per_row_of_plane(1));
-            let (Some(yp), Some(uvp)) = (g.base_address_of_plane(0), g.base_address_of_plane(1)) else { return };
-            let (yp, uvp) = unsafe { (std::slice::from_raw_parts(yp, ys * h), std::slice::from_raw_parts(uvp, uvs * h / 2)) };
+            let (Some(yp), Some(uvp)) = (g.base_address_of_plane(0), g.base_address_of_plane(1))
+            else {
+                return;
+            };
+            let (yp, uvp) = unsafe {
+                (
+                    std::slice::from_raw_parts(yp, ys * h),
+                    std::slice::from_raw_parts(uvp, uvs * h / 2),
+                )
+            };
             let mut i420 = vec![0u8; w * h * 3 / 2];
             let (dy, duv) = i420.split_at_mut(w * h);
             let (du, dv) = duv.split_at_mut(w * h / 4);
@@ -120,10 +142,19 @@ mod screen {
         }
     }
 
-    pub fn start(tx: SyncSender<RawFrame>, dropped: Arc<AtomicU64>, idle: Arc<AtomicU64>) -> SCStream {
-        let content = SCShareableContent::get().expect("Screen Recording permission (System Settings > Privacy & Security)");
+    pub fn start(
+        tx: SyncSender<RawFrame>,
+        dropped: Arc<AtomicU64>,
+        idle: Arc<AtomicU64>,
+    ) -> SCStream {
+        let content = SCShareableContent::get()
+            .expect("Screen Recording permission (System Settings > Privacy & Security)");
         let display = content.displays().into_iter().next().expect("a display");
-        let filter = SCContentFilter::create().with_display(&display).with_excluding_windows(&[]).build().unwrap();
+        let filter = SCContentFilter::create()
+            .with_display(&display)
+            .with_excluding_windows(&[])
+            .build()
+            .unwrap();
         let config = SCStreamConfiguration::new()
             .with_width(W as u32)
             .with_height(H as u32)
@@ -132,7 +163,9 @@ mod screen {
             .with_minimum_frame_interval(&CMTime::new(1, MAX_FPS as i32))
             .with_queue_depth(3);
         let mut stream = SCStream::new(&filter, &config).unwrap();
-        stream.add_output_handler(Handler { tx, dropped, idle }, SCStreamOutputType::Screen).unwrap();
+        stream
+            .add_output_handler(Handler { tx, dropped, idle }, SCStreamOutputType::Screen)
+            .unwrap();
         stream.start_capture().expect("start capture");
         stream
     }
@@ -227,8 +260,14 @@ fn run_encoder(rx: Receiver<RawFrame>, out: SyncSender<Encoded>, sh: Arc<Shared>
         let target = est * 85 / 100;
         if target.abs_diff(current) * 10 > current {
             // max first, so the target never exceeds it
-            for (opt, bps) in [(openh264_sys2::ENCODER_OPTION_MAX_BITRATE, target * 2), (openh264_sys2::ENCODER_OPTION_BITRATE, target)] {
-                let mut info = openh264_sys2::SBitrateInfo { iLayer: openh264_sys2::SPATIAL_LAYER_ALL, iBitrate: bps as i32 };
+            for (opt, bps) in [
+                (openh264_sys2::ENCODER_OPTION_MAX_BITRATE, target * 2),
+                (openh264_sys2::ENCODER_OPTION_BITRATE, target),
+            ] {
+                let mut info = openh264_sys2::SBitrateInfo {
+                    iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
+                    iBitrate: bps as i32,
+                };
                 unsafe {
                     enc.raw_api().set_option(opt, (&raw mut info).cast());
                 }
@@ -238,14 +277,16 @@ fn run_encoder(rx: Receiver<RawFrame>, out: SyncSender<Encoded>, sh: Arc<Shared>
         }
         let fps = fps_for(est);
         sh.fps.store(fps, Relaxed);
-        if let Some(t) = last_sent {
-            if f.captured.duration_since(t) < Duration::from_micros(1_000_000 / fps) {
-                continue;
-            }
+        if let Some(t) = last_sent
+            && f.captured.duration_since(t) < Duration::from_micros(1_000_000 / fps)
+        {
+            continue;
         }
         // A keyframe on a slow link can take seconds to arrive. Asking again while one is in
         // flight restarts it and never finishes, so honour at most one request per 3 s.
-        if sh.keyframe_wanted.load(Relaxed) && last_kf.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(3)) {
+        if sh.keyframe_wanted.load(Relaxed)
+            && last_kf.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(3))
+        {
             sh.keyframe_wanted.store(false, Relaxed);
             enc.force_intra_frame();
             sh.keyframes.fetch_add(1, Relaxed);
@@ -275,10 +316,16 @@ fn run_encoder(rx: Receiver<RawFrame>, out: SyncSender<Encoded>, sh: Arc<Shared>
         sh.enc_in.fetch_add(1, Relaxed);
         let t0 = Instant::now();
         let scaled;
-        let src = if scale == 1 { &f.yuv } else { scaled = box_downscale(&f.yuv, scale); &scaled };
+        let src = if scale == 1 {
+            &f.yuv
+        } else {
+            scaled = box_downscale(&f.yuv, scale);
+            &scaled
+        };
         let Ok(bits) = enc.encode(src) else { continue };
         let data = bits.to_vec();
-        sh.enc_us.fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
+        sh.enc_us
+            .fetch_add(t0.elapsed().as_micros() as u64, Relaxed);
         if data.is_empty() {
             continue; // rate control skipped this frame
         }
@@ -287,18 +334,28 @@ fn run_encoder(rx: Receiver<RawFrame>, out: SyncSender<Encoded>, sh: Arc<Shared>
         sh.enc_bytes.fetch_add(data.len() as u64, Relaxed);
         let rtp = f.captured.duration_since(start).as_micros() as u64 * 9 / 100;
         sh.capture_times.lock().unwrap().insert(rtp, f.captured);
-        let _ = out.try_send(Encoded { rtp: MediaTime::from_90khz(rtp), at: f.captured, data });
+        let _ = out.try_send(Encoded {
+            rtp: MediaTime::from_90khz(rtp),
+            at: f.captured,
+            data,
+        });
     }
 }
 
 // ---------- peers ----------
 
 fn recv_input<'a>(sock: &UdpSocket, buf: &'a mut [u8], timeout: Duration) -> Option<Input<'a>> {
-    sock.set_read_timeout(Some(timeout.max(Duration::from_micros(200)))).unwrap();
+    sock.set_read_timeout(Some(timeout.max(Duration::from_micros(200))))
+        .unwrap();
     let (n, source) = sock.recv_from(buf).ok()?;
     Some(Input::Receive(
         Instant::now(),
-        Receive { proto: Protocol::Udp, source, destination: sock.local_addr().unwrap(), contents: (&buf[..n]).try_into().ok()? },
+        Receive {
+            proto: Protocol::Udp,
+            source,
+            destination: sock.local_addr().unwrap(),
+            contents: (&buf[..n]).try_into().ok()?,
+        },
     ))
 }
 
@@ -321,11 +378,15 @@ fn run_host(mut rtc: Rtc, sock: UdpSocket, mid: Mid, frames: Receiver<Encoded>, 
     rtc.bwe().set_bitrate(Bitrate::kbps(0), Bitrate::mbps(8)); // no padding beyond the built-in floor: it wastes slow links
     loop {
         let deadline = pump(&mut rtc, &sock, |_, e| match e {
-            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => sh.estimate_bps.store(estimate.as_u64(), Relaxed),
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                sh.estimate_bps.store(estimate.as_u64(), Relaxed)
+            }
             Event::KeyframeRequest(_) => sh.keyframe_wanted.store(true, Relaxed),
             _ => {}
         });
-        let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(1));
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(1));
         if let Some(input) = recv_input(&sock, &mut buf, wait) {
             rtc.handle_input(input).unwrap();
         }
@@ -335,7 +396,10 @@ fn run_host(mut rtc: Rtc, sock: UdpSocket, mid: Mid, frames: Receiver<Encoded>, 
                     if let Some(w) = rtc.writer(mid) {
                         let pt = w
                             .payload_params()
-                            .find(|p| p.spec().codec == Codec::H264 && p.spec().format.packetization_mode == Some(1))
+                            .find(|p| {
+                                p.spec().codec == Codec::H264
+                                    && p.spec().format.packetization_mode == Some(1)
+                            })
                             .map(|p| p.pt())
                             .expect("negotiated H.264");
                         w.write(pt, f.at, f.rtp, f.data).unwrap();
@@ -371,10 +435,18 @@ fn run_viewer(mut rtc: Rtc, sock: UdpSocket, sh: Arc<Shared>, vs: Arc<Mutex<View
                     let now = Instant::now();
                     let mut v = vs.lock().unwrap();
                     v.decoded += 1;
-                    if let Some(t) = sh.capture_times.lock().unwrap().remove(&md.time.rebase(str0m::media::Frequency::NINETY_KHZ).numer()) {
-                        v.latencies_ms.push(now.duration_since(t).as_secs_f64() * 1000.0);
+                    if let Some(t) = sh
+                        .capture_times
+                        .lock()
+                        .unwrap()
+                        .remove(&md.time.rebase(str0m::media::Frequency::NINETY_KHZ).numer())
+                    {
+                        v.latencies_ms
+                            .push(now.duration_since(t).as_secs_f64() * 1000.0);
                     }
-                    if v.last_frame.is_some_and(|l| now.duration_since(l) > Duration::from_millis(500)) {
+                    if v.last_frame
+                        .is_some_and(|l| now.duration_since(l) > Duration::from_millis(500))
+                    {
                         v.freezes += 1;
                     }
                     v.last_frame = Some(now);
@@ -392,7 +464,9 @@ fn run_viewer(mut rtc: Rtc, sock: UdpSocket, sh: Arc<Shared>, vs: Arc<Mutex<View
                 last_kf_req = Instant::now();
             }
         });
-        let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(5));
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(5));
         if let Some(input) = recv_input(&sock, &mut buf, wait) {
             rtc.handle_input(input).unwrap();
         }
@@ -402,7 +476,10 @@ fn run_viewer(mut rtc: Rtc, sock: UdpSocket, sh: Arc<Shared>, vs: Arc<Mutex<View
 
 /// Remove candidates from SDP so the peers can only reach each other through the emulated link.
 fn strip_candidates(sdp: String) -> String {
-    sdp.lines().filter(|l| !l.starts_with("a=candidate")).map(|l| format!("{l}\r\n")).collect()
+    sdp.lines()
+        .filter(|l| !l.starts_with("a=candidate"))
+        .map(|l| format!("{l}\r\n"))
+        .collect()
 }
 
 fn pct(v: &mut [f64], p: f64) -> f64 {
@@ -424,7 +501,10 @@ fn main() {
 
     let bind = || UdpSocket::bind("127.0.0.1:0").unwrap();
     let (host_sock, view_sock, link_h, link_v) = (bind(), bind(), bind(), bind());
-    let (host_addr, view_addr) = (host_sock.local_addr().unwrap(), view_sock.local_addr().unwrap());
+    let (host_addr, view_addr) = (
+        host_sock.local_addr().unwrap(),
+        view_sock.local_addr().unwrap(),
+    );
     let (link_h_addr, link_v_addr) = (link_h.local_addr().unwrap(), link_v.local_addr().unwrap());
 
     // host -> link_h ==(emulated)==> link_v -> viewer, and back.
@@ -432,14 +512,23 @@ fn main() {
     let up = Arc::new(Counters::default());
     {
         let shaper = |seed| Shaper::new(l, seed).unwrap();
-        let (a, b, d, s) = (link_h.try_clone().unwrap(), link_v.try_clone().unwrap(), down.clone(), shaper(0x9E37_79B9_7F4A_7C15));
+        let (a, b, d, s) = (
+            link_h.try_clone().unwrap(),
+            link_v.try_clone().unwrap(),
+            down.clone(),
+            shaper(0x9E37_79B9_7F4A_7C15),
+        );
         thread::spawn(move || relay(&a, &b, view_addr, s, &d, &AtomicBool::new(false)).unwrap());
         let (a, b, u, s) = (link_v, link_h, up.clone(), shaper(0xD1B5_4A32_D192_ED03));
         thread::spawn(move || relay(&a, &b, host_addr, s, &u, &AtomicBool::new(false)).unwrap());
     }
 
     let now = Instant::now();
-    let mut host = Rtc::builder().clear_codecs().enable_h264(true).enable_bwe(Some(Bitrate::kbps(150))).build(now);
+    let mut host = Rtc::builder()
+        .clear_codecs()
+        .enable_h264(true)
+        .enable_bwe(Some(Bitrate::kbps(150)))
+        .build(now);
     let mut viewer = Rtc::builder().clear_codecs().enable_h264(true).build(now);
     host.add_local_candidate(Candidate::host(host_addr, "udp").unwrap());
     viewer.add_local_candidate(Candidate::host(view_addr, "udp").unwrap());
@@ -482,8 +571,13 @@ fn main() {
         None
     };
 
-    println!("link={} source={} {}x{} for {}s", link_name, source, W, H, secs);
-    println!(" t | est kbit/s | sent kbit/s | fps cap | res  | enc in/out | enc kbit/s | enc ms | fps rx | p50 ms | p95 ms | lost | q-drop | kf");
+    println!(
+        "link={} source={} {}x{} for {}s",
+        link_name, source, W, H, secs
+    );
+    println!(
+        " t | est kbit/s | sent kbit/s | fps cap | res  | enc in/out | enc kbit/s | enc ms | fps rx | p50 ms | p95 ms | lost | q-drop | kf"
+    );
     let (mut p_in, mut p_out, mut p_eb, mut p_us) = (0, 0, 0, 0);
     let mut prev_bytes = 0;
     let mut prev_decoded = 0;
@@ -512,13 +606,22 @@ fn main() {
             sh.keyframes.load(Relaxed),
         );
         prev_bytes = bytes;
-        (p_in, p_out, p_eb, p_us) = (sh.enc_in.load(Relaxed), sh.enc_out.load(Relaxed), sh.enc_bytes.load(Relaxed), sh.enc_us.load(Relaxed));
+        (p_in, p_out, p_eb, p_us) = (
+            sh.enc_in.load(Relaxed),
+            sh.enc_out.load(Relaxed),
+            sh.enc_bytes.load(Relaxed),
+            sh.enc_us.load(Relaxed),
+        );
         prev_decoded = v.decoded;
     }
     let v = vs.lock().unwrap();
     let total_bytes = down.bytes.load(Relaxed);
     println!("--- summary ({}, {})", link_name, source);
-    println!("decoded frames: {} ({:.1} fps avg)", v.decoded, v.decoded as f64 / secs as f64);
+    println!(
+        "decoded frames: {} ({:.1} fps avg)",
+        v.decoded,
+        v.decoded as f64 / secs as f64
+    );
     println!(
         "latency capture->decoded: p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms (link one-way delay {} ms)",
         pct(&mut all_lat, 0.5),
@@ -526,7 +629,11 @@ fn main() {
         pct(&mut all_lat, 1.0),
         l.one_way_delay.as_millis()
     );
-    println!("avg downstream: {} kbit/s, upstream: {} kbit/s", total_bytes * 8 / 1000 / secs, up.bytes.load(Relaxed) * 8 / 1000 / secs);
+    println!(
+        "avg downstream: {} kbit/s, upstream: {} kbit/s",
+        total_bytes * 8 / 1000 / secs,
+        up.bytes.load(Relaxed) * 8 / 1000 / secs
+    );
     println!(
         "freezes >500ms: {}, decode errors: {}, keyframes forced: {}, source frames dropped (encoder busy): {}, idle screen frames skipped: {}",
         v.freezes,
