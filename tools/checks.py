@@ -6,6 +6,14 @@ Run: python3 -B tools/checks.py tools|manifests|geiger|staged|deps [--only deny|
 Every check fails closed: what it cannot read or finds empty is a failure.
 """
 
+import sys
+
+# Python puts the folder of this script first on its path. A file there with the name of a module would
+# be loaded in place of it and could make every check pass. This comes before any other import. Not
+# the option -P, because an old Python has to get as far as the message about its version.
+if not getattr(sys.flags, "safe_path", False):
+    del sys.path[0]
+
 import contextlib
 import glob
 import json
@@ -14,7 +22,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,8 +70,8 @@ TOOL_LIMIT = 15 * 60
 # settings and attributes of git that hide changes or the full path. As options, because an old git
 # fails on one that it does not know.
 LOG_OPTIONS = (
-    "--root --diff-merges=first-parent --text --no-textconv --no-renames --no-color --pretty=medium"
-    " --src-prefix=a/ --dst-prefix=b/"
+    "--root --diff-merges=first-parent --text --no-textconv --no-renames --no-color --no-show-signature"
+    " --pretty=medium --src-prefix=a/ --dst-prefix=b/"
 )
 GITLEAKS_OPTIONS = (
     "--config", ".gitleaks.toml", "--redact", "--verbose", "--no-banner", "--ignore-gitleaks-allow",

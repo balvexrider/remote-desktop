@@ -7,6 +7,13 @@ A case that only proves a failure could pass because the copy was broken anyway,
 test_clean_copy_passes shows that the same copy passes without a fault.
 """
 
+import sys
+
+# Python puts the folder of this script first on its path. A file there with the name of a module would
+# be loaded in place of it and could make every case pass. This comes before any other import.
+if not getattr(sys.flags, "safe_path", False):
+    del sys.path[0]
+
 import atexit
 import concurrent.futures
 import glob
@@ -16,11 +23,11 @@ import pathlib
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JUST = shutil.which("just")
@@ -62,6 +69,11 @@ CLIPPY_WARNING = """
 pub fn planted(bytes: &[u8]) -> bool {
     bytes.len() == 0
 }
+"""
+TOO_MANY_ARGUMENTS = """
+/// Planted.
+#[allow(dead_code)]
+pub fn planted(_: u8, _: u8, _: u8, _: u8, _: u8, _: u8, _: u8, _: u8) {}
 """
 FAILING_TEST = """#[test]
 fn planted_failure() {
@@ -266,6 +278,18 @@ class Checks(unittest.TestCase):
         self.append(f"{SPIKE}/src/main.rs", BADLY_FORMATTED)
         self.assertFails(self.just("fmt"), "stream-spike/src/main.rs", "planted_format")
 
+    def test_format_settings_above(self):
+        # rustfmt takes the settings of the nearest folder above that has some.
+        self.write("../rustfmt.toml", "disable_all_formatting = true\n")
+        for path in ("tools/netem/src/lib.rs", f"{SPIKE}/src/main.rs"):
+            self.append(path, BADLY_FORMATTED)
+        self.assertFails(self.just("fmt"), "netem/src/lib.rs", "stream-spike/src/main.rs", "planted_format")
+
+    def test_format_variable(self):
+        # cargo fmt starts the program that this names.
+        self.append("tools/netem/src/lib.rs", BADLY_FORMATTED)
+        self.assertFails(self.just("fmt", env=dict(self.env, RUSTFMT="true")), "planted_format")
+
     def test_second_spike(self):
         self.write(
             "spikes/second/Cargo.toml",
@@ -302,6 +326,35 @@ class Checks(unittest.TestCase):
             self.assertFails(result, "len_zero", "stream-spike")
         else:
             self.assertPasses(result, "skipped, it builds only on macOS")
+
+    def test_lint_settings_above(self):
+        # clippy takes the settings of the nearest folder above that has some.
+        self.write("../clippy.toml", "too-many-arguments-threshold = 20\n")
+        paths = ["tools/netem/src/lib.rs"]
+        if sys.platform == "darwin":
+            paths.append(f"{SPIKE}/src/main.rs")
+        for path in paths:
+            self.append(path, TOO_MANY_ARGUMENTS)
+        code, output = self.just_with_spike("lint")
+        self.assertFails((code, output), "too_many_arguments")
+        for path in paths:
+            # A path in the output is relative to the workspace.
+            self.assertIn(f"--> {path.removeprefix(SPIKE + '/')}", output)
+
+    def test_lint_variables(self):
+        """Variables that switch warnings off, or take the settings from another folder."""
+        self.write("../weak/clippy.toml", "too-many-arguments-threshold = 20\n")
+        self.append("tools/netem/src/lib.rs", TOO_MANY_ARGUMENTS)
+        for name, value in (
+            ("RUSTFLAGS", "--cap-lints=allow"), ("CARGO_ENCODED_RUSTFLAGS", "--cap-lints=allow"),
+            ("CARGO_BUILD_RUSTFLAGS", "--cap-lints=allow"),
+            ("CLIPPY_CONF_DIR", os.path.join(self.tmp, "weak")),
+        ):
+            with self.subTest(name=name), unittest.mock.patch.dict(self.env, {name: value}):
+                self.assertFails(self.just_with_spike("lint"), "too_many_arguments")
+        # Cargo reads such a file in every folder above, and in its home.
+        self.write("../.cargo/config.toml", '[build]\nrustflags = ["--cap-lints=allow"]\n')
+        self.assertFails(self.just_with_spike("lint"), "too_many_arguments")
 
     def test_lint_shell(self):
         self.append(HOOK, "echo $HOME\n")
@@ -380,7 +433,7 @@ class Checks(unittest.TestCase):
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "cargo")
         with open(path, "w", encoding="utf-8", newline="\n") as file:
-            file.write('#!/bin/sh\necho "cargo was given: $*"\n')
+            file.write('#!/bin/sh\necho "cargo was given: $*"\necho "flags: ${CARGO_ENCODED_RUSTFLAGS-not set}"\n')
         os.chmod(path, 0o755)
         return dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
 
@@ -396,6 +449,8 @@ class Checks(unittest.TestCase):
         self.assertPasses(
             self.just(recipe, *args, env=env),
             f"== cargo {recipe}", f"cargo was given: +nightly-2026-12-15 {recipe} {' '.join(args)}",
+            # Or the flags with which cargo fuzz follows the code would have no effect.
+            "flags: not set",
         )
         # Not knowing is no reason to say that there is nothing to do.
         shutil.rmtree(os.path.join(self.copy, ".git"))
@@ -925,6 +980,16 @@ class Checks(unittest.TestCase):
                 self.git("config", "--unset", setting)
                 self.assertPasses(result)
 
+    def test_secret_scan_signatures(self):
+        """With this setting git checks each signature, and gitleaks stops at any error it prints."""
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "gpg.program", "missing")
+        commit = self.git("cat-file", "commit", "HEAD")
+        signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n planted\n -----END PGP SIGNATURE-----\n"
+        self.write("../signed", commit.replace("\n\n", f"\n{signature}\n", 1))
+        self.git("reset", "-q", self.git("hash-object", "-t", "commit", "-w", "../signed").strip())
+        self.assertPasses(self.just("secrets"), "== gitleaks, the working copy")
+
     def test_secret_scan_same_time(self):
         """A change that git can only notice by reading the file, since size and time are the same."""
         self.git("config", "core.trustctime", "false")
@@ -1267,7 +1332,7 @@ class Checks(unittest.TestCase):
             "runpy.run_path('tools/checks.py', run_name='__main__')"
         )
         done = subprocess.run(
-            [sys.executable, "-B", "-c", script], cwd=self.copy, env=self.env,
+            [sys.executable, "-P", "-B", "-c", script], cwd=self.copy, env=self.env,
             capture_output=True, text=True, timeout=600,
         )
         self.assertPasses((done.returncode, done.stdout + done.stderr), skipped)
@@ -1452,6 +1517,27 @@ class Checks(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.assertFails(self.just("manifests"), "no tracked Cargo.toml")
 
+    # Python
+
+    def test_planted_module(self):
+        """A file beside the scripts must not be loaded in place of a module of Python."""
+        self.append(NETEM_MANIFEST, '\n[lints.rust]\nunused = "allow"\n')
+        for name, text in (
+            ("tomllib", "def load(file):\n    return {}\n"), ("json", "raise SystemExit(0)\n"),
+        ):
+            with self.subTest(name=name):
+                self.write(f"tools/{name}.py", text)
+                self.assertFails(self.just("manifests"), f"{NETEM_MANIFEST}: has `lints`")
+                os.remove(os.path.join(self.copy, "tools", f"{name}.py"))
+        # A folder in this variable comes before the modules of Python as well.
+        self.write("json.py", "raise SystemExit(0)\n")
+        self.assertFails(
+            self.just("manifests", env=dict(self.env, PYTHONPATH=self.copy)), f"{NETEM_MANIFEST}: has `lints`",
+        )
+        # The tests load other modules.
+        self.write("tools/unittest.py", "raise SystemExit(0)\n")
+        self.assertFails(self.just("test-checks", "no_such_case"), "no such case: no_such_case")
+
     # Versions
 
     def fake_tools(self):
@@ -1502,7 +1588,7 @@ class Checks(unittest.TestCase):
             "runpy.run_path('tools/checks.py', run_name='__main__')"
         )
         done = subprocess.run(
-            [sys.executable, "-B", "-c", script], cwd=self.copy, env=self.env,
+            [sys.executable, "-P", "-B", "-c", script], cwd=self.copy, env=self.env,
             capture_output=True, text=True,
         )
         self.assertFails((done.returncode, done.stdout + done.stderr), "Python 3.11 or later")

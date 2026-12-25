@@ -1,5 +1,16 @@
 # The local checks of guide section 2.6.
 
+# Flags for rustc could switch off the warnings of clippy. Cargo takes these before all others, also
+# before those in the user's own settings, and an empty value means no flags.
+# Not for Miri and fuzzing: cargo fuzz gives rustc its own flags in RUSTFLAGS, which this would undo.
+export CARGO_ENCODED_RUSTFLAGS := ""
+
+# These name another folder for the settings of clippy, another program in place of rustfmt, and
+# folders in which Python looks for a module before its own.
+unexport CLIPPY_CONF_DIR
+unexport RUSTFMT
+unexport PYTHONPATH
+
 # For Miri and fuzzing only. Everything else uses the toolchain of rust-toolchain.toml.
 nightly := "nightly-2026-12-15"
 
@@ -114,6 +125,7 @@ miri *args:
     if [ $found = 1 ]; then echo 'no crate has `unsafe` code, so there is nothing for Miri to check'; exit 1; fi; \
     if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
     echo "== cargo miri"; \
+    unset CARGO_ENCODED_RUSTFLAGS; \
     cargo +{{ nightly }} miri {{ args }}
 
 fuzz *args:
@@ -122,6 +134,7 @@ fuzz *args:
     if [ $found = 1 ]; then echo "no crate has a fuzz target, so there is nothing to fuzz"; exit 1; fi; \
     if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
     echo "== cargo fuzz"; \
+    unset CARGO_ENCODED_RUSTFLAGS; \
     cargo +{{ nightly }} fuzz {{ args }}
 
 # Shows that each check fails for its own fault. `names` picks some of the cases.
