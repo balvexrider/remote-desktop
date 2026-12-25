@@ -1,5 +1,5 @@
 # The rules of the secret scan, for `just secrets`. The default rules skip some files by their path.
-# tools/checks.py refuses those, except images, fonts and this file. A secret in one of these is not
+# tools/checks.py refuses those, except fonts, images other than SVG, and this file. A secret in one of these is not
 # found.
 [extend]
 useDefault = true

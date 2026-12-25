@@ -120,12 +120,13 @@ SKIPPED = (
     "Pipfile.lock", "poetry.lock", "venv/lib/a.py", "env/lib64/a.py", "virtualenv/lib/a.py",
     "lib/python3.11/a.py", "python/3.11/lib/a.py", "a-1.0.dist-info/a", "vendor/bundle/a.rb",
     "vendor/ruby/a.rb", "a.gem", "verification-metadata.xml", "Database.refactorlog",
+    "@octokit/auth-token/README.md",
 )
-KEY_FILES = tuple(f"a.{end}" for end in ("jks", "keystore", "p8", "p12", "pfx", "der", "key", "pvk", "ppk"))
+KEY_FILES = tuple(f"a.{end}" for end in ("jks", "keystore", "bks", "p8", "p12", "pfx", "der", "key", "pvk", "ppk"))
 ARCHIVES = ("upper.ZIP", *(
     f"a.{end}" for end in ("zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar", "jar", "aar", "apk", "ipa")
 ))
-# Images and fonts are a stated limit. The others only look like one of the names above.
+# Images other than SVG and fonts are a stated limit. The others only look like one of the names above.
 NOT_REFUSED = (
     "a.bmp", "a.gif", "a.jpg", "a.jpeg", "a.png", "a.tif", "a.tiff", "a.eot", "a.otf", "a.ttf", "a.woff",
     "a.woff2", "zip.rs", "a.key.txt", "keys/a.txt", "tarp",
@@ -319,10 +320,12 @@ class Checks(unittest.TestCase):
 
     def test_check_says_that_all_passed(self):
         self.check_only("fmt manifests")
-        for recipe in ("check", "check-all"):
-            code, output = self.just(recipe)
-            self.assertPasses((code, output), "== cargo fmt", "== manifests")
-            self.assertEqual(output.splitlines()[-1], "all checks passed")
+        code, output = self.just("check-all")
+        self.assertPasses((code, output), "== cargo fmt", "== manifests")
+        self.assertEqual(output.splitlines()[-1], "all checks passed")
+        self.assertPasses(self.just("check"), "== cargo fmt", "== manifests")
+        # `check` cannot see this option, so it must not say that the checks have passed.
+        self.assertEqual(self.just("--no-deps", "check"), (0, ""))
         # With this variable just runs none of the checks.
         result = self.just("check", env=dict(self.env, JUST_NO_DEPS="true"))
         self.assertFails(result, "JUST_NO_DEPS is set, so the checks may not have run")
@@ -1331,7 +1334,12 @@ class Checks(unittest.TestCase):
         self.copy = self.add_worktree("other", "-b")
         self.set_up()
         self.assertEqual(self.git("config", "--local", "core.hooksPath"), f"{folder}\n")
-        self.git("config", "--unset", "core.hooksPath")
+        # A setting of one worktree comes first, so there the hook would still be off.
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", ".githooks")
+        self.assertFails(self.just("setup"), "the pre-commit hook is still off: core.hooksPath is .githooks")
+        self.git("config", "--worktree", "--unset", "core.hooksPath")
+        self.git("config", "--local", "--unset", "core.hooksPath")
         # The hook of this worktree is still there, but not the one that would run.
         missing = f"{folder}/pre-commit is missing or not executable"
         hook = os.path.join(main, HOOK)

@@ -355,7 +355,7 @@ Deliberate shortcuts with a known limit carry a comment in the form `shortcut: <
 6. Integration tests that need no external services.
 7. Coverage report with thresholds (section 2.7).
 
-Pre-commit hooks (installed in step 1.6) run steps 1, 3 and 4. The secret scan reads the staged changes. Format and lint read the whole workspace, and are skipped when no code is staged. Because the command stops at the first failure, a separate `just check-all` runs every check and reports all failures together, which CI uses so one run shows every problem.
+Pre-commit hooks (installed in step 1.6) run steps 1, 3 and 4. The secret scan reads the staged changes. Format and lint read the whole workspace and the spikes, and are skipped when no code is staged. Because the command stops at the first failure, a separate `just check-all` runs every check and reports all failures together, which CI uses so one run shows every problem.
 
 ### 2.7 Testing standards
 

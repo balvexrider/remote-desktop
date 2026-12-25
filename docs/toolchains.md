@@ -12,9 +12,9 @@ The tools that `just check` needs, on a development machine and in CI. None of t
 ## What has to be there first
 
 - The command line tools of Xcode, for the C compiler, Swift and git: `xcode-select --install`.
-- CMake, because the streaming spike builds a library with it.
+- CMake, because the streaming spike builds a library with it: https://cmake.org/download or `brew install cmake`.
 - `rustup`, from https://rustup.rs. It installs the version above at the first use in this folder.
-- Python 3.11 or later as `python3`. The one that comes with macOS is older. The check scripts use its standard library only.
+- Python 3.11 or later as `python3`. The one that comes with macOS is older, so take it from https://www.python.org/downloads or `brew install python`. The check scripts use its standard library only.
 - git 2.31 or later. It is under GPL-2.0 and used only as a tool. Its version is not pinned, and no check compares it.
 
 After the tools below, run `just tools`, then `just setup` for the pre-commit hook, then `just check`. The first run downloads the advisory database, which can take several minutes.
@@ -43,7 +43,14 @@ Shellcheck is under the GPL. Guide section 2.5 allows such a tool to run during 
 
 ## Release files
 
-Each file comes from the GitHub release page of its project. The SHA-256 is the one that GitHub publishes for the file. Compare the downloaded file with it before you unpack it: `shasum -a 256 FILE`. The program then goes into `~/.local/bin`, which must be on the `PATH`.
+Each file comes from the GitHub release page of its project. The SHA-256 is the one that GitHub publishes for the file. Compare the downloaded file with it before you unpack it: `shasum -a 256 FILE`. The program then goes into `~/.local/bin`. The file of shfmt is the program itself, so rename it to `shfmt` and make it executable with `chmod +x`.
+
+The folder has to exist and be on the `PATH`. In zsh:
+
+```
+mkdir -p ~/.local/bin
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
 
 | File | Release | SHA-256 |
 |---|---|---|
@@ -70,14 +77,14 @@ cargo +1.101.0 install --locked --root ~/.local --features vendored-openssl carg
 1. Read the release notes, and check that the licence is still the same.
 2. Change the version here, in `tools/checks.py` and in `tools/test_checks.py`. For Rust also change `rust-toolchain.toml`, and for the nightly toolchain the `justfile`.
 3. For cargo-audit, cargo-machete and gitleaks, look at the messages in which they say that they left something out. `tools/checks.py` searches their output for them, and a new version may word them differently.
-   Look also at the files from which cargo-deny, cargo-audit and gitleaks take exceptions, and at the paths that gitleaks skips by default. `tools/checks.py` refuses those that it knows.
+   Look also at the files from which cargo-deny, cargo-audit and gitleaks take exceptions, and at the paths that gitleaks skips by default. `tools/checks.py` refuses those that it knows. Two copies in `tools/test_checks.py` go with that: the words in `test_audit_old_index` and the list `SKIPPED`.
 4. Run `just check` and `just test-checks`.
 
 These files are on the locked list of ADR 0002, so the owner merges the change.
 
 ## Adding a check, a crate or a spike
 
-- A check: a recipe and its name in the line `check:` of the `justfile`, a case in `tools/test_checks.py` that plants the fault, the list of headings in `test_clean_copy_passes`, `JUST_READ` in the guard so that reviewers can run it, and the section "Commands" in `CLAUDE.md`. A new script or settings file also goes on the locked list, in the guard and in ADR 0002.
+- A check: a recipe and its name in the line `check:` of the `justfile`, a case in `tools/test_checks.py` that plants the fault, the list of headings in `test_clean_copy_passes`, `JUST_READ` in the guard so that reviewers can run it, and the section "Commands" in `CLAUDE.md`. A new script or settings file also goes on the locked list, in the guard and in ADR 0002. Both changes to the guard need a case in `.claude/hooks/test_guard.py`.
 - A crate: a folder in `members` of the root `Cargo.toml`, with `edition = "2024"` and `publish = false`. `just manifests` names every key that is not allowed.
 - A spike: `spikes/NAME` with its own `Cargo.toml` and `Cargo.lock`. The checks find it, and the lists of spikes in `tools/test_checks.py` need its name. One that builds on a single system is also named in `tools/checks.py` and in the recipe `lint`.
 - A tool: the tables above, `tools/checks.py` and `tools/test_checks.py`.

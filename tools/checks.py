@@ -80,10 +80,34 @@ GITLEAKS_OPTIONS = (
     "--no-color",
 )
 
-# Files in which the secret scan finds nothing, so none of them may be in the repository. An image or a
-# font may, which is a stated limit: a secret in one is not found.
+# Files in which the secret scan finds nothing, so none of them may be in the repository. A font or an
+# image other than SVG may, which is a stated limit: a secret in one is not found.
+#
+# The first part, up to `Database.refactorlog`, is copied from config/gitleaks.toml of gitleaks 8.30.1:
+#
+# MIT License
+#
+# Copyright (c) 2019 Zachary Rice
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 UNREADABLE = tuple(re.compile(pattern) for pattern in (
-    # What gitleaks 8.30.1 skips by its default rules, as written there, without images and fonts.
+    # What its default rules skip, as written there, without images and fonts. SVG is text, so it is here.
     r"gitleaks\.toml",
     r"(?i)\.svg$",
     r"(?i)\.(?:docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|.dll|pdb|exe|gltf)$",
@@ -108,8 +132,10 @@ UNREADABLE = tuple(re.compile(pattern) for pattern in (
     r"\.gem$",
     r"verification-metadata\.xml",
     r"Database.refactorlog",
+    # Two of its rules for tokens skip this one.
+    r"(?:^|/)@octokit/auth-token/README\.md$",
     # Keys and archives. It would read these, but they are binary.
-    r"(?i)\.(?:jks|keystore|p8|p12|pfx|der|key|pvk|ppk)$",
+    r"(?i)\.(?:jks|keystore|bks|p8|p12|pfx|der|key|pvk|ppk)$",
     r"(?i)\.(?:zip|gz|tgz|bz2|xz|7z|rar|tar|jar|aar|apk|ipa)$",
 ))
 

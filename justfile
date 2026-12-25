@@ -16,10 +16,10 @@ nightly := "nightly-2026-12-15"
 
 # Stops at the first failure. `deps` and `secrets` come before what builds the code of a dependency.
 # check-all reads this line. docs/toolchains.md, "Adding a check, a crate or a spike", says what else
-# a new check needs. The body runs last, and also when just was told to leave the checks out.
+# a new check needs. The body also runs when just was told to leave the checks out, so it says nothing
+# about them. It can see the variable for that, but not the option.
 check: tools manifests fmt deps secrets lint test coverage
-    @if [ -n "${JUST_NO_DEPS+set}" ]; then echo "JUST_NO_DEPS is set, so the checks may not have run"; exit 1; fi; \
-    echo "all checks passed"
+    @if [ -n "${JUST_NO_DEPS+set}" ]; then echo "JUST_NO_DEPS is set, so the checks may not have run"; exit 1; fi
 
 # Runs every check of `check`, then names those that failed.
 check-all:
