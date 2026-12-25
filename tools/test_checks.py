@@ -214,7 +214,7 @@ class Checks(unittest.TestCase):
             "== cargo deny, Cargo.toml", f"== cargo deny, {SPIKE}/Cargo.toml",
             "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
             "== cargo machete", "== shfmt", "== shellcheck", "== gitleaks, the history",
-            "== gitleaks, the staged changes", "== gitleaks, the changes that are not staged",
+            "== gitleaks, the staged changes", "== gitleaks, the working copy",
             "all checks passed",
         )
 
@@ -616,13 +616,13 @@ class Checks(unittest.TestCase):
 
     # Secrets
 
-    def assertFinds(self, result, scan, rule=RULE):
-        """Only the named scan has failed, for the rule, and the secret is not shown."""
-        self.assertFails(result, f"RuleID:      {rule}", f"gitleaks for {scan} failed")
+    def assertFinds(self, result, *found_by, rule=RULE):
+        """Only the named scans have failed, for the rule, and the secret is not shown."""
+        self.assertFails(result, f"RuleID:      {rule}")
         for secret in (SECRET, MADE_UP[:36]):
             self.assertFalse(secret in result[1], "the output shows the secret")
         scans = [line for line in result[1].splitlines() if line.startswith("gitleaks for ")]
-        self.assertEqual(scans, [f"gitleaks for {scan} failed"])
+        self.assertEqual(scans, [f"gitleaks for {scan} failed" for scan in found_by])
 
     def add_secret(self, path="notes.txt", secret=SECRET):
         self.write(path, f"{secret}\n")
@@ -668,6 +668,7 @@ class Checks(unittest.TestCase):
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "--no-commit", "side")
         self.add_secret()
+        self.assertFinds(self.just("secrets"), "the staged changes", "the working copy")
         self.commit_and_remove()
         self.assertFinds(self.just("secrets"), "the history")
 
@@ -681,6 +682,36 @@ class Checks(unittest.TestCase):
         self.commit_and_remove()
         self.assertFinds(self.just("secrets"), "the history")
 
+    def test_secret_in_renamed_file(self):
+        # The rules skip the first path. Git shows a mere rename without the lines of the file.
+        self.add_secret("node_modules/planted.js")
+        self.git("commit", "-q", "-m", "planted")
+        self.assertPasses(self.just("secrets"))
+        self.git("mv", "node_modules/planted.js", "planted.js")
+        self.assertFinds(self.just("secrets"), "the staged changes", "the working copy")
+        self.git("commit", "-q", "-m", "renamed")
+        self.assertFinds(self.just("secrets"), "the history")
+
+    def test_secret_in_binary_file(self):
+        # A token in one long line, at a place where gitleaks cuts what it reads from its input.
+        long_line = b"\0" + b"x " * 62475 + SECRET.encode() + b" y" * 9999
+        for path, content, rule in (
+            # Found by its name alone.
+            ("key.p12", b"\0planted", "pkcs12-file"),
+            ("notes.txt", b"\x1f\x8b\x08\0\n" + SECRET.encode(), RULE),
+            ("notes.txt", long_line, RULE),
+        ):
+            with self.subTest(content=content[:9]):
+                pathlib.Path(self.copy, path).write_bytes(content + b"\n")
+                # .gitignore has some of these names.
+                self.git("add", "-f", "-N", path)
+                self.assertFinds(self.just("secrets"), "the working copy", rule=rule)
+                self.git("add", "-f", path)
+                result = self.just("secrets", "--staged")
+                self.assertFinds(result, "the staged changes", rule=rule)
+                self.assertIn(f"File:        {path}", result[1])
+                self.git("rm", "-q", "-f", path)
+
     def test_secret_staged(self):
         self.add_secret("README.md")
         self.git("restore", "--source=HEAD", "--worktree", "README.md")
@@ -689,11 +720,11 @@ class Checks(unittest.TestCase):
 
     def test_secret_unstaged(self):
         self.append("README.md", f"{SECRET}\n")
-        self.assertFinds(self.just("secrets"), "the changes that are not staged")
+        self.assertFinds(self.just("secrets"), "the working copy")
         # This one looks at the staged changes only.
         code, output = self.just("secrets", "--staged")
         self.assertPasses((code, output), "== gitleaks, the staged changes")
-        self.assertNotIn("not staged", output)
+        self.assertNotIn("the working copy", output)
 
     def test_secret_allow_comment(self):
         self.add_secret(secret=f"{SECRET} # gitleaks:allow")
@@ -720,7 +751,7 @@ class Checks(unittest.TestCase):
             with self.subTest(name=name):
                 self.write(path, text)
                 self.git("add", path)
-                self.assertFinds(self.just("secrets"), "the staged changes", OTHER_RULE)
+                self.assertFinds(self.just("secrets"), "the staged changes", "the working copy", rule=OTHER_RULE)
                 self.git("reset", "-q", "--hard")
 
     def test_secret_hidden_by_settings(self):
@@ -751,12 +782,84 @@ class Checks(unittest.TestCase):
                     self.git("reset", "-q", "--soft", "HEAD~1")
                     self.git("reset", "-q")
                     self.git("add", "-N", "notes.txt")
-                    self.assertFinds(self.just("secrets"), "the changes that are not staged")
+                    self.assertFinds(self.just("secrets"), "the working copy")
                 finally:
                     # So that the next one fails only for itself.
                     if setting:
                         self.git("config", "--unset", setting)
                     self.git("reset", "-q", "--hard", start)
+
+    def test_secret_scan_prefixes(self):
+        # Without the usual prefix gitleaks takes the first folder for it, and the exception is lost.
+        guard_tests = self.read(GUARD_TESTS)
+        self.git("rm", "-q", GUARD_TESTS)
+        self.git("commit", "-q", "-m", "removed")
+        self.write(GUARD_TESTS, guard_tests)
+        self.git("add", GUARD_TESTS)
+        for setting, value in (
+            ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+            ("diff.srcPrefix", "planted/"), ("diff.dstPrefix", "planted/"),
+        ):
+            with self.subTest(setting=setting):
+                self.git("config", setting, value)
+                result = self.just("secrets")
+                self.git("config", "--unset", setting)
+                self.assertPasses(result)
+
+    def test_secret_scan_same_time(self):
+        """A change that git can only notice by reading the file, since size and time are the same."""
+        self.git("config", "core.trustctime", "false")
+        self.add_secret(secret="x" * len(SECRET))
+        notes, index = (os.path.join(self.copy, path) for path in ("notes.txt", ".git/index"))
+        changed = os.stat(notes).st_mtime_ns
+        self.write("notes.txt", f"{SECRET}\n")
+        for path in (notes, index):
+            os.utime(path, ns=(changed, changed))
+        self.assertFinds(self.just("secrets"), "the working copy")
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_secret_scan_old_git(self):
+        # A stand-in for a git from before 2.31, which refuses this option. With one that ignored it,
+        # a merge would be left out.
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder)
+        path = os.path.join(folder, "git")
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write(
+                '#!/bin/sh\ncase "$*" in\n*--diff-merges=*) echo "fatal: unrecognized argument" >&2; exit 128 ;;\n'
+                f"esac\nexec '{shutil.which('git')}' \"$@\"\n"
+            )
+        os.chmod(path, 0o755)
+        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        self.assertFails(
+            self.just("secrets", "--staged", env=env), "gitleaks for the staged changes has not checked everything",
+        )
+
+    def test_secret_scan_leaves_nothing(self):
+        def state():
+            folder = pathlib.Path(self.copy, ".git")
+            return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+        # The scan makes commits of its own. They hold what is scanned, and are not ours to sign.
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "gpg.program", "missing")
+        # Or git would make up an identity when it has none.
+        self.git("config", "user.useConfigOnly", "true")
+        # With these git writes a part of each new index into .git.
+        self.git("config", "core.splitIndex", "true")
+        self.git("config", "splitIndex.maxPercentChange", "0")
+        env = {name: value for name, value in self.env.items() if not name.startswith(("GIT_AUTHOR", "GIT_COMM"))}
+        env["TMPDIR"] = env["TMP"] = env["TEMP"] = os.path.join(self.tmp, "scratch")
+        os.mkdir(env["TMPDIR"])
+        self.add_secret()
+        self.append("README.md", "Planted.\n")
+        self.write("new.txt", "Planted.\n")
+        self.git("add", "-N", "new.txt")
+        before = state()
+        self.assertFinds(self.just("secrets", env=env), "the staged changes", "the working copy")
+        self.assertEqual(before.keys(), state().keys())
+        self.assertTrue(before == state(), "a file in .git has changed")
+        self.assertEqual(os.listdir(env["TMPDIR"]), [])
 
     def test_secret_in_first_commit(self):
         shutil.rmtree(os.path.join(self.copy, ".git"))
@@ -768,29 +871,34 @@ class Checks(unittest.TestCase):
         self.assertFinds(self.just("secrets"), "the history")
 
     def test_secret_scan_line_endings(self):
-        # As on Windows. Git warns about the line endings, and gitleaks stops at any warning.
+        # As on Windows. With the second git refuses a file whose line endings it would change.
         self.git("config", "core.autocrlf", "true")
+        self.git("config", "core.safecrlf", "true")
         self.append("README.md", f"{SECRET}\n")
-        self.assertFinds(self.just("secrets"), "the changes that are not staged")
+        self.assertFinds(self.just("secrets"), "the working copy")
+
+    def damage(self, blob):
+        path = os.path.join(self.copy, ".git", "objects", blob[:2], blob[2:].strip())
+        os.chmod(path, 0o600)
+        os.remove(path)
 
     def test_secret_scan_stopped(self):
         """A damaged repository. Git fails in each scan, and gitleaks succeeds all the same."""
-        self.add_secret("old.txt", "old")
-        damaged = [self.git("rev-parse", ":old.txt")]
-        self.commit_and_remove("old.txt")
-        self.add_secret("notes.txt", "staged")
-        damaged.append(self.git("rev-parse", ":notes.txt"))
-        self.append("notes.txt", "not staged\n")
-        for blob in damaged:
-            path = os.path.join(self.copy, ".git", "objects", blob[:2], blob[2:].strip())
-            os.chmod(path, 0o600)
-            os.remove(path)
+        self.append("README.md", "Planted.\n")
+        self.git("add", "README.md")
+        self.damage(self.git("rev-parse", "HEAD:README.md"))
         # ERR, because gitleaks may have scanned a part before git failed.
         texts = [
             f"gitleaks for {scan} has not checked everything, its output has: ERR"
-            for scan in ("the history", "the staged changes", "the changes that are not staged")
+            for scan in ("the history", "the staged changes", "the working copy")
         ]
         self.assertFails(self.just("secrets"), *texts)
+
+    def test_secret_scan_not_started(self):
+        """Git cannot put together what is staged, so there is nothing for gitleaks to look at."""
+        self.add_secret()
+        self.damage(self.git("rev-parse", ":notes.txt"))
+        self.assertFails(self.just("secrets", "--staged"), "git cannot put together the staged changes")
 
     def test_secret_scan_nothing_in_history(self):
         shutil.rmtree(os.path.join(self.copy, ".git"))
@@ -805,7 +913,11 @@ class Checks(unittest.TestCase):
             self.git("commit", "-q", "-a", "-m", branch)
         subprocess.run(["git", "merge", "-q", "side"], cwd=self.copy, env=self.env, capture_output=True)
         self.append("README.md", f"{SECRET}\n")
-        self.assertFails(self.just("secrets"), "README.md: has a merge conflict")
+        # What is staged cannot be scanned. The working copy can, conflict and all.
+        self.assertFinds(self.just("secrets"), "the working copy")
+        self.assertFails(
+            self.just("secrets", "--staged"), "README.md: unmerged", "git cannot put together the staged changes",
+        )
 
     def test_secret_scan_other_repository(self):
         # Variables that would point the scan at a clean repository or index, or at other settings.
@@ -822,7 +934,7 @@ class Checks(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 env = dict(self.env, **{name: value})
-                self.assertFinds(self.just("secrets", env=env), "the staged changes")
+                self.assertFinds(self.just("secrets", env=env), "the staged changes", "the working copy")
 
     def test_secret_scan_replaced_commit(self):
         self.add_secret()
@@ -960,6 +1072,8 @@ class Checks(unittest.TestCase):
         self.append("../other/README.md", f"{SECRET}\n")
         self.assertFails(self.commit("-a", cwd=other), RULE)
         self.assertEqual(self.git("rev-parse", "other"), head)
+        self.copy = other
+        self.assertFinds(self.just("secrets"), "the working copy")
 
     def test_hook_skips_only_without_code(self):
         self.set_up()
@@ -995,8 +1109,11 @@ class Checks(unittest.TestCase):
         for name, value in (
             ("JUST_DRY_RUN", "true"), ("JUST_JUSTFILE", os.path.join(self.tmp, "justfile")),
         ):
-            with self.subTest(name=name):
-                self.assertRefused(self.commit("-a", env=dict(self.env, **{name: value})), RULE)
+            # The first comes before the other in the list, and has the sign that ends some output.
+            for first in ({}, {"AAA": r"C:\cygwin"}):
+                with self.subTest(name=name, first=first):
+                    self.git("reset", "-q", "--soft", self.head.strip())
+                    self.assertRefused(self.commit("-a", env={**first, **self.env, name: value}), RULE)
         # just also looks for a justfile further up.
         os.remove(os.path.join(self.copy, "justfile"))
         code, output = self.commit("-a")

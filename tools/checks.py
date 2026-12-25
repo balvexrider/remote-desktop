@@ -11,6 +11,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -57,20 +58,19 @@ MACOS_ONLY = "spikes/stream-spike/Cargo.toml"
 TOOL_LIMIT = 15 * 60
 
 
-# Set for every scan, because gitleaks reads what git prints, and succeeds when it cannot.
-GIT_SETTINGS = {
-    "color.diff": "false",  # It finds nothing in coloured changes.
-    "core.safecrlf": "false",  # It stops at any warning, such as one about line endings.
-}
-# By itself gitleaks leaves out the changes made in a merge and those from a link to a file. The
-# other options overrule settings and attributes of git that hide changes.
-HISTORY = "--all --root --diff-merges=first-parent --text --no-textconv --pretty=medium"
+# For every scan, because gitleaks reads what git prints, and succeeds when it cannot. By itself it
+# leaves out the changes made in a merge and those from a link to a file. The options also overrule
+# settings and attributes of git that hide changes or the full path. As options, because an old git
+# fails on one that it does not know.
+LOG_OPTIONS = (
+    "--root --diff-merges=first-parent --text --no-textconv --no-renames --no-color --pretty=medium"
+    " --src-prefix=a/ --dst-prefix=b/"
+)
 GITLEAKS_OPTIONS = (
     "--config", ".gitleaks.toml", "--redact", "--verbose", "--no-banner", "--ignore-gitleaks-allow",
     # So that its words can be found in the output.
     "--no-color",
 )
-STAGED, UNSTAGED = "the staged changes", "the changes that are not staged"
 
 # What format and lint read, and what sets how they do it.
 CODE = re.compile(
@@ -367,23 +367,13 @@ def git_environment(staged_only):
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") or name in kept}
     # A replaced commit would be scanned as what replaces it.
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    env["GIT_CONFIG_COUNT"] = str(len(GIT_SETTINGS))
-    for number, (key, value) in enumerate(GIT_SETTINGS.items()):
-        env[f"GIT_CONFIG_KEY_{number}"] = key
-        env[f"GIT_CONFIG_VALUE_{number}"] = value
     return env
 
 
-def git(*args, env, given=b""):
-    """What git prints, or None if it fails. In bytes, because a path or a change can be any."""
-    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
-        source.write(given)
-        source.seek(0)
-        done = run("git", *args, env=env, stdin=source, stdout=output, stderr=None)
-        if done is None or done.returncode != 0:
-            return None
-        output.seek(0)
-        return output.read()
+def git(*args, env):
+    """What git prints, or None if it fails. Its own words on why are on the screen."""
+    done = run("git", *args, env=env, stderr=None)
+    return done.stdout if done and done.returncode == 0 else None
 
 
 def check_staged():
@@ -395,7 +385,7 @@ def check_staged():
         listed = git("diff", *option, "--name-only", "-z", "--no-renames", env=env)
         if listed is None:
             return ["cannot list the changed files with git"]
-        found.append({path for path in map(os.fsdecode, listed.split(b"\0")) if CODE.search(path)})
+        found.append({path for path in listed.split("\0") if CODE.search(path)})
     staged, unstaged = found
     if not staged:
         print(NO_CODE)
@@ -405,57 +395,51 @@ def check_staged():
     ]
 
 
-def hidden_files(option, env):
-    """The changed files of which git does not show the changes as they are, or None if it fails.
+def scan(name, commits, env, unchecked=()):
+    return tool_problems(
+        f"gitleaks for {name}", "gitleaks", "git", f"--log-opts={commits} {LOG_OPTIONS}", *GITLEAKS_OPTIONS,
+        env=env, unchecked=(" ERR ", *unchecked),
+    )
 
-    It takes them for binary, because of a NUL byte, their size or an attribute, or an attribute
-    names a program that converts them first.
+
+def scan_changes(name, working_copy, env):
+    """Scans what is staged, or all tracked files as they are on the disk, as a commit on top of HEAD.
+
+    For changes without a commit gitleaks has no options, so a file that git takes for binary would
+    be left out. The commit is made in a temporary folder and nothing in the repository changes.
     """
-    counted = git("diff", *option, "--numstat", "-z", "--no-renames", "--diff-filter=d", env=env)
-    if counted is None:
-        return None
-    lines = [entry.split(b"\t", 2) for entry in counted.split(b"\0") if entry]
-    paths = b"".join(path + b"\0" for _, _, path in lines)
-    listed = git("check-attr", "-z", "--stdin", "diff", env=env, given=paths)
-    if listed is None:
-        return None
-    # Git uses this one for every file that has no attribute.
-    all_converted = git("config", "--get", "diff.default.textconv", env=env) is not None
-    fields = listed.split(b"\0")
-    attributes = dict(zip(fields[::3], fields[2::3]))
-    return [
-        os.fsdecode(path) for added, _, path in lines
-        if all_converted or added == b"-" or attributes.get(path) not in (b"unspecified", b"set")
-    ]
-
-
-def scan_changes(name, option, env):
     print(f"== gitleaks, {name}", flush=True)
-    problems = tool_problems(
-        f"gitleaks for {name}", "gitleaks", "git", "--pre-commit", *option, *GITLEAKS_OPTIONS,
-        env=env, unchecked=(" ERR ",),
-    )
-    hidden = hidden_files(option, env)
-    if hidden is None:
-        return [*problems, f"git cannot list the files of {name}"]
-    if not hidden:
-        return problems
-    # gitleaks says nothing of these, so it gets their new lines from here.
-    print(f"== gitleaks, {name}, files that git does not show as text: {', '.join(hidden)}", flush=True)
-    changes = git(
-        "--literal-pathspecs", "diff", *option, "--text", "--no-textconv", "--no-ext-diff",
-        "--no-renames", "-U0", "--", *hidden, env=env,
-    )
-    if changes is None:
-        return [*problems, f"git cannot show the changes of {', '.join(hidden)}"]
-    with tempfile.TemporaryFile() as added:
-        added.writelines(line[1:] + b"\n" for line in changes.split(b"\n") if line.startswith(b"+"))
-        added.seek(0)
-        problems += tool_problems(
-            f"gitleaks for {name}", "gitleaks", "stdin", *GITLEAKS_OPTIONS,
-            env=env, stdin=added, unchecked=(" ERR ",),
-        )
-    return problems
+    problem = [f"git cannot put together {name}"]
+    paths = git("rev-parse", "--git-path", "objects", "--git-path", "index", env=env)
+    if paths is None:
+        return problem
+    objects, index = (os.path.join(ROOT, path) for path in paths.splitlines())
+    # The first would write a part of the index into the repository. The second could make a mere
+    # warning about line endings an error.
+    settings = ("-c", "core.splitIndex=false", "-c", "core.safecrlf=false")
+    with tempfile.TemporaryDirectory() as folder:
+        env = {
+            **env,
+            "GIT_OBJECT_DIRECTORY": os.path.join(folder, "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+            # A copy, because git writes to the index even when it only reads what is staged.
+            "GIT_INDEX_FILE": os.path.join(folder, "index"),
+        }
+        for role in ("AUTHOR", "COMMITTER"):
+            env[f"GIT_{role}_NAME"] = env[f"GIT_{role}_EMAIL"] = "scan"
+        os.mkdir(env["GIT_OBJECT_DIRECTORY"])
+        if os.path.exists(index):
+            # With its time, by which git tells whether a file may have changed since.
+            shutil.copy2(index, env["GIT_INDEX_FILE"])
+        if working_copy and git(*settings, "add", "--update", env=env) is None:
+            return problem
+        tree = git(*settings, "write-tree", env=env)
+        if tree is None:
+            return problem
+        commit = git("commit-tree", tree.strip(), "-p", "HEAD", "-m", "scan", env=env)
+        if commit is None:
+            return problem
+        return scan(name, f"--max-count=1 {commit.strip()}", env)
 
 
 def check_secrets(staged_only=False):
@@ -463,31 +447,21 @@ def check_secrets(staged_only=False):
     env = git_environment(staged_only)
     # Git also looks for a repository further up, whose history is not ours.
     answer = git("rev-parse", "--show-prefix", "--is-shallow-repository", env=env)
-    if answer is None or not answer.startswith(b"\n"):
+    if answer is None or not answer.startswith("\n"):
         return [f"not a git repository: {ROOT}"]
-    if answer != b"\nfalse\n":
+    if answer != "\nfalse\n":
         return ["this is a shallow clone, so most of the history cannot be scanned"]
     if git("rev-parse", "--verify", "--quiet", "HEAD^{commit}", env=env) is None:
         return ["no commit, so there is no history to scan"]
     if os.path.lexists(os.path.join(ROOT, ".gitleaksignore")):
         return [".gitleaksignore: gitleaks obeys this file. Remove it."]
-    conflicts = git("ls-files", "--unmerged", "-z", env=env)
-    if conflicts is None:
-        return ["cannot list the merge conflicts with git"]
-    # Each version of a file has an entry, which ends with a tab and the path.
-    paths = {entry.split(b"\t", 1)[1] for entry in conflicts.split(b"\0") if entry}
-    problems = [
-        f"{os.fsdecode(path)}: has a merge conflict, so its changes cannot be scanned" for path in sorted(paths)
-    ]
+    problems = []
     if not staged_only:
         print("== gitleaks, the history", flush=True)
-        problems += tool_problems(
-            "gitleaks for the history", "gitleaks", "git", f"--log-opts={HISTORY}", *GITLEAKS_OPTIONS,
-            env=env, unchecked=(" ERR ", " 0 commits scanned"),
-        )
-    problems += scan_changes(STAGED, ("--staged",), env)
+        problems += scan("the history", "--all", env, unchecked=(" 0 commits scanned",))
+    problems += scan_changes("the staged changes", False, env)
     if not staged_only:
-        problems += scan_changes(UNSTAGED, (), env)
+        problems += scan_changes("the working copy", True, env)
     return problems
 
 

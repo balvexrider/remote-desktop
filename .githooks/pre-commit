@@ -7,10 +7,10 @@ if ! command -v just >/dev/null; then
 fi
 
 # With some of its variables just runs nothing, or another file. In two steps, so that the hook also
-# stops when env is missing.
+# stops when env is missing. Not echo, which may obey a backslash in a value and leave out the rest.
 set -e
 variables="$(env)"
-names="$(echo "$variables" | sed -n 's/^\(JUST_[A-Z_]*\)=.*/\1/p')"
+names="$(printf '%s\n' "$variables" | sed -n 's/^\(JUST_[A-Z_]*\)=.*/\1/p')"
 for name in $names; do
     unset "$name"
 done
