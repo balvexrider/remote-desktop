@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The local checks that need more than one command. The justfile runs them.
 
-Run: python3 -B tools/checks.py tools|manifests|geiger|staged|deps [--only deny|audit|unused]|secrets [--staged]
+Run: python3 -B tools/checks.py tools|manifests|geiger|staged|setup, deps [--only deny|audit|unused] or
+secrets [--staged]
 
 Every check fails closed: what it cannot read or finds empty is a failure.
 """
@@ -79,6 +80,39 @@ GITLEAKS_OPTIONS = (
     "--no-color",
 )
 
+# Files in which the secret scan finds nothing, so none of them may be in the repository. An image or a
+# font may, which is a stated limit: a secret in one is not found.
+UNREADABLE = tuple(re.compile(pattern) for pattern in (
+    # What gitleaks 8.30.1 skips by its default rules, as written there, without images and fonts.
+    r"gitleaks\.toml",
+    r"(?i)\.svg$",
+    r"(?i)\.(?:docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|.dll|pdb|exe|gltf)$",
+    r"go\.(?:mod|sum|work(?:\.sum)?)$",
+    r"(?:^|/)vendor/modules\.txt$",
+    r"(?:^|/)vendor/(?:github\.com|golang\.org/x|google\.golang\.org|gopkg\.in|istio\.io|k8s\.io|sigs\.k8s\.io)"
+    r"(?:/.*)?$",
+    r"(?:^|/)gradlew(?:\.bat)?$",
+    r"(?:^|/)gradle\.lockfile$",
+    r"(?:^|/)mvnw(?:\.cmd)?$",
+    r"(?:^|/)\.mvn/wrapper/MavenWrapperDownloader\.java$",
+    r"(?:^|/)node_modules(?:/.*)?$",
+    r"(?:^|/)(?:deno\.lock|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$",
+    r"(?:^|/)bower_components(?:/.*)?$",
+    r"(?:^|/)(?:angular|bootstrap|jquery(?:-?ui)?|plotly|swagger-?ui)[a-zA-Z0-9.-]*(?:\.min)?\.js(?:\.map)?$",
+    r"(?:^|/)javascript\.json$",
+    r"(?:^|/)(?:Pipfile|poetry)\.lock$",
+    r"(?i)(?:^|/)(?:v?env|virtualenv)/lib(?:64)?(?:/.*)?$",
+    r"(?i)(?:^|/)(?:lib(?:64)?/python[23](?:\.\d{1,2})+|python/[23](?:\.\d{1,2})+/lib(?:64)?)(?:/.*)?$",
+    r"(?i)(?:^|/)[a-z0-9_.]+-[0-9.]+\.dist-info(?:/.+)?$",
+    r"(?:^|/)vendor/(?:bundle|ruby)(?:/.*?)?$",
+    r"\.gem$",
+    r"verification-metadata\.xml",
+    r"Database.refactorlog",
+    # Keys and archives. It would read these, but they are binary.
+    r"(?i)\.(?:jks|keystore|p8|p12|pfx|der|key|pvk|ppk)$",
+    r"(?i)\.(?:zip|gz|tgz|bz2|xz|7z|rar|tar|jar|aar|apk|ipa)$",
+))
+
 # What format and lint read, and what sets how they do it.
 CODE = re.compile(
     r"\.(rs|sh)$|(^|/)(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.?(rustfmt|clippy)\.toml)$"
@@ -87,6 +121,11 @@ CODE = re.compile(
 )
 # The recipe `pre-commit` looks for this text, and runs everything when it does not find it.
 NO_CODE = "no Rust, Cargo or shell file is staged"
+
+
+def shown(text, kept=""):
+    """`text` with an escape for each control character, or a name could hide or imitate a line."""
+    return "".join(c if c.isprintable() or c in kept else c.encode("unicode_escape").decode() for c in text)
 
 
 def run(*command, timeout=None, **options):
@@ -140,7 +179,7 @@ def tool_problems(tool, *command, unchecked=(), **options):
         if kept is not None:
             kept.seek(0)
             output = kept.read().decode("utf-8", "replace")
-            print(output, end="", flush=True)
+            print(shown(output, "\n\t"), end="", flush=True)
             problems += [
                 f"{tool} has not checked everything, its output has: {text.strip()}"
                 for text in unchecked
@@ -154,18 +193,68 @@ def spike_manifests():
 
 
 def workspace_members(manifest="Cargo.toml"):
-    """The packages of a workspace by the path of their Cargo.toml in it, and why there are none."""
+    """The packages of a workspace by the path of their Cargo.toml, and why there are none."""
     done = run(
         "cargo", "metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path", manifest,
     )
-    if done is None or done.returncode != 0:
-        return {}, f"cargo metadata failed: {done.stderr if done else 'cargo not found'}"
+    if done is None:
+        return {}, "cargo not found"
+    if done.returncode != 0:
+        print(shown(done.stderr, "\n\t"), end="", flush=True)
+        return {}, "cargo metadata failed"
     workspace = json.loads(done.stdout)
-    members = {
-        os.path.relpath(package["manifest_path"], workspace["workspace_root"]).replace(os.sep, "/"): package
-        for package in workspace["packages"]
-    }
+    members = {}
+    for package in workspace["packages"]:
+        # By way of the workspace, because Cargo may know the repository by another path than ROOT.
+        path = os.path.relpath(package["manifest_path"], workspace["workspace_root"])
+        path = os.path.normpath(os.path.join(os.path.dirname(manifest), path))
+        members[path.replace(os.sep, "/")] = package
     return members, None if members else "no workspace members"
+
+
+def hook_folder(env):
+    """The folder from which git has to take the hooks, and what is wrong with it.
+
+    That of the main checkout, by its full path. With a relative one git would take every hook that the
+    branch of a worktree brings along.
+    """
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", env=env)
+    if common is None:
+        return None, "git does not say where the repository is"
+    checkout, name = os.path.split(common.removesuffix("\n"))
+    if name != ".git":
+        return None, f"{checkout}/{name} is not named .git, so there may be no main checkout above it"
+    folder = f"{checkout}/.githooks"
+    hook = f"{folder}/pre-commit"
+    # Git leaves out a hook that is not executable, and the commit goes ahead.
+    if not os.path.isfile(hook) or not os.access(hook, os.X_OK):
+        return folder, f"{hook} is missing or not executable"
+    return folder, None
+
+
+def hook_fault(env):
+    """Why the pre-commit hook does not run: an empty text if it was never turned on, None if it runs."""
+    found = git("config", "--get", "core.hooksPath", env=env)
+    if found is None:
+        return ""
+    found = found.removesuffix("\n")
+    folder, fault = hook_folder(env)
+    if folder and found != folder:
+        return f"core.hooksPath is {found}, not {folder}"
+    return fault
+
+
+def setup():
+    """Turns the pre-commit hook on, for this repository only and for all its worktrees."""
+    env = git_environment(staged_only=False)
+    folder, fault = hook_folder(env)
+    if fault:
+        return [fault]
+    if git("config", "--local", "core.hooksPath", folder, env=env) is None:
+        return ["git cannot store core.hooksPath"]
+    # A setting of one worktree comes before that of the repository.
+    fault = hook_fault(env)
+    return [] if fault is None else [f"the pre-commit hook is still off: {fault}"]
 
 
 def check_tools():
@@ -180,16 +269,22 @@ def check_tools():
         found = VERSION.search(done.stdout)
         if not found or found[1] != wanted:
             problems.append(f"wrong version: {name} is {found[1] if found else 'unknown'}, wanted {wanted}")
+    # Not a failure, because CI makes no commits.
+    fault = hook_fault(git_environment(staged_only=False))
+    if fault is not None:
+        reason = f": {shown(fault)}" if fault else ""
+        print(f"warning: the pre-commit hook is off, run just setup{reason}", flush=True)
     return problems
 
 
 def check_manifests():
     """Cargo.toml files are not locked, so this refuses what would switch a check off."""
     print("== manifests", flush=True)
-    listed = run("git", "ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml")
+    listed = run("git", "ls-files", "--stage", "-z")
     if listed is None or listed.returncode != 0:
         return ["cannot list the tracked files with git"]
-    tracked = set(filter(None, listed.stdout.split("\0")))
+    entries = [entry.split("\t", 1) for entry in listed.stdout.split("\0") if entry]
+    tracked = {path for _, path in entries if path.rsplit("/", 1)[-1] == "Cargo.toml"}
     if not tracked:
         return ["no tracked Cargo.toml"]
 
@@ -201,6 +296,10 @@ def check_manifests():
 
     members, failure = workspace_members()
     failures = [failure] if failure else []
+    failures += [
+        f"{path}: is a submodule, whose files and settings no check looks at"
+        for mode, path in entries if mode.startswith("160000 ")
+    ]
     if not failure:
         for path in members.keys() - paths:
             found[path] = manifest_problems(path)
@@ -215,14 +314,13 @@ def check_manifests():
         workspaces[spike], failure = workspace_members(spike)
         if failure:
             failures.append(f"{spike}: {failure}")
-    for manifest, packages in workspaces.items():
+    for packages in workspaces.values():
         for path, package in packages.items():
-            label = os.path.join(os.path.dirname(manifest), path).replace(os.sep, "/")
             for dependency in package["dependencies"]:
                 if "path" not in dependency:
                     continue
                 if os.path.realpath(os.path.join(dependency["path"], "Cargo.toml")) not in checked:
-                    found.setdefault(label, []).append(
+                    found.setdefault(path, []).append(
                         f"depends on {dependency['name']}, whose Cargo.toml is not checked"
                     )
 
@@ -248,7 +346,12 @@ def manifest_problems(path):
             return {}
         for key in value:
             if allowed is not None and key not in allowed:
-                problems.append(f"has `{name}{'.' if name else ''}{key}`, which is not an allowed key")
+                full = f"{name}.{key}" if name else key
+                problems.append(
+                    "has `package.license`. A crate with a licence of its own is copied code and needs a licence"
+                    " review. Do not just remove the key."
+                    if full == "package.license" else f"has `{full}`, which is not an allowed key"
+                )
         return value
 
     top = table("", data, TOP_KEYS)
@@ -308,7 +411,9 @@ def deps_deny():
         lock = manifest.removesuffix("toml") + "lock"
         problems += tool_problems(
             f"cargo deny for {lock}",
-            "cargo", "deny", "--manifest-path", manifest, "--locked", "--config", "deny.toml", "check",
+            "cargo", "deny", "--manifest-path", manifest, "--locked", "--config", "deny.toml",
+            # Otherwise it leaves out the other members when the root manifest has a package.
+            "--workspace", "check",
             # Otherwise a crate that cannot be looked up counts as not withdrawn.
             "-D", "index-failure",
         )
@@ -402,6 +507,30 @@ def check_staged():
     ]
 
 
+def unreadable_files(staged_only, env):
+    """Files that gitleaks passes without having looked, also those that a later commit has removed."""
+    if staged_only:
+        lists = {"index": ("diff", "--staged", "--name-only", "-z", "--no-renames", "--diff-filter=d")}
+    else:
+        history = ("log", "--all", *LOG_OPTIONS.split(), "--format=", "--name-only", "-z")
+        lists = {"index": ("ls-files", "-z"), "history": history}
+    problems = []
+    found = {}
+    for name, command in lists.items():
+        listed = git(*command, env=env)
+        if listed is None:
+            problems.append(f"cannot list the files of the {name} with git")
+            continue
+        for path in listed.split("\0"):
+            # The settings of the scan itself have to be there.
+            if path != ".gitleaks.toml" and any(pattern.search(path) for pattern in UNREADABLE):
+                found.setdefault(path, " of the history" if name == "history" else "")
+    return problems + [
+        f"{path}: the secret scan cannot read this file{where}. An exception is a change to tools/checks.py."
+        for path, where in sorted(found.items())
+    ]
+
+
 def scan(name, commits, env, unchecked=()):
     return tool_problems(
         f"gitleaks for {name}", "gitleaks", "git", f"--log-opts={commits} {LOG_OPTIONS}", *GITLEAKS_OPTIONS,
@@ -464,7 +593,7 @@ def check_secrets(staged_only=False):
         return ["no commit, so there is no history to scan"]
     if os.path.lexists(os.path.join(ROOT, ".gitleaksignore")):
         return [".gitleaksignore: gitleaks obeys this file. Remove it."]
-    problems = []
+    problems = unreadable_files(staged_only, env)
     if not staged_only:
         print("== gitleaks, the history", flush=True)
         problems += scan("the history", "--all", env, unchecked=(" 0 commits scanned",))
@@ -486,11 +615,10 @@ def check_geiger():
         if failure:
             problems.append(f"{manifest}: {failure}")
         for path, package in members.items():
-            label = os.path.join(os.path.dirname(manifest), path).replace(os.sep, "/")
-            print(f"== cargo geiger, {label}", flush=True)
+            print(f"== cargo geiger, {path}", flush=True)
             # cargo geiger cleans the build folder it uses, so it gets one of its own. It also reads
             # what another package has left there and then fails, so each package has its own.
-            folder = os.path.join(ROOT, "target", "geiger", os.path.dirname(label))
+            folder = os.path.join(ROOT, "target", "geiger", os.path.dirname(path))
             env = dict(os.environ, CARGO_TARGET_DIR=folder)
             done = run(
                 "cargo", "geiger", "--all-features", "--locked",
@@ -501,7 +629,7 @@ def check_geiger():
             # The exit code is not 0 for mere warnings too, so the report itself is what counts.
             ours = f" {package['name']} {package['version']}"
             if not any(line.endswith(ours) for line in report.splitlines()):
-                problems.append(f"{label}: cargo geiger printed no report")
+                problems.append(f"{path}: cargo geiger printed no report")
     return problems
 
 
@@ -518,7 +646,7 @@ def main(args):
                 signal.signal(number, signal.default_int_handler)
     commands = {
         "tools": check_tools, "manifests": check_manifests, "deps": check_deps, "geiger": check_geiger,
-        "secrets": check_secrets, "staged": check_staged,
+        "secrets": check_secrets, "staged": check_staged, "setup": setup,
     }
     if len(args) == 3 and args[:2] == ["deps", "--only"] and args[2] in DEPS:
         problems = check_deps([args[2]])
@@ -529,7 +657,7 @@ def main(args):
     else:
         sys.exit(f"usage: checks.py {'|'.join(commands)}, deps --only {'|'.join(DEPS)} or secrets --staged")
     for problem in problems:
-        print(problem)
+        print(shown(problem))
     sys.exit(1 if problems else 0)
 
 

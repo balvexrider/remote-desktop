@@ -1,0 +1,3 @@
+# The same line endings on every system. Git on Windows may change them, and then the hook does not
+# start and the format is wrong.
+* text=auto eol=lf

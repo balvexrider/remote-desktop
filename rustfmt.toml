@@ -1,2 +1,0 @@
-# No settings, on purpose. Without this file rustfmt would take one from a folder further up or from
-# the home folder, which could switch a check off. It also serves the spikes.

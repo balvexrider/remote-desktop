@@ -14,7 +14,11 @@ dist/
 .env.*
 *.pem
 *.key
+*.p8
 *.p12
+*.der
+*.pvk
+*.ppk
 *.pfx
 *.mobileprovision
 *.keystore

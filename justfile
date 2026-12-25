@@ -14,8 +14,12 @@ unexport PYTHONPATH
 # For Miri and fuzzing only. Everything else uses the toolchain of rust-toolchain.toml.
 nightly := "nightly-2026-12-15"
 
-# Stops at the first failure. A new check is added to this line only, check-all reads it.
-check: tools manifests fmt lint deps secrets test coverage
+# Stops at the first failure. `deps` and `secrets` come before what builds the code of a dependency.
+# check-all reads this line. docs/toolchains.md, "Adding a check, a crate or a spike", says what else
+# a new check needs. The body runs last, and also when just was told to leave the checks out.
+check: tools manifests fmt deps secrets lint test coverage
+    @if [ -n "${JUST_NO_DEPS+set}" ]; then echo "JUST_NO_DEPS is set, so the checks may not have run"; exit 1; fi; \
+    echo "all checks passed"
 
 # Runs every check of `check`, then names those that failed.
 check-all:
@@ -79,12 +83,9 @@ deps *args:
 secrets *args:
     @python3 -B tools/checks.py secrets {{ args }}
 
-# Turns the pre-commit hook on, for this repository only and for all its worktrees.
+# Turns the pre-commit hook of the main checkout on, for this repository and all its worktrees.
 setup:
-    @if [ ! -f .githooks/pre-commit ] || [ ! -x .githooks/pre-commit ]; then \
-        echo ".githooks/pre-commit is missing or not executable"; exit 1; \
-    fi; \
-    git config --local core.hooksPath .githooks
+    @python3 -B tools/checks.py setup
 
 # What the hook runs. Everything runs unless `staged` says that there is no code to check.
 pre-commit:

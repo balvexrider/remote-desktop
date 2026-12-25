@@ -1,9 +1,9 @@
 # Development Guide
 
 Project: remote desktop application (route B, proprietary core)
-Version: 1.7, 24 December 2026
+Version: 1.8, 25 December 2026
 
-Status: version 1.7 is approved when the owner merges the pull request that adds ADR 0002. Version 1.6 was approved by the owner on 24 December 2026.
+Status: version 1.8 is approved when the owner merges the pull request of step 1.6. It changes the order of the checks in section 2.6. The owner approved version 1.7 on 24 December 2026 by merging the pull request that added ADR 0002.
 Owner and final approver: the project owner (you)
 Companion documents: `docs/feasibility-study.md`, `spikes/stream-spike/README.md`
 
@@ -348,14 +348,14 @@ Deliberate shortcuts with a known limit carry a comment in the form `shortcut: <
 `just check` runs, in this order, and stops at the first failure:
 
 1. Formatting check for all languages.
-2. Lints and static analysis.
-3. Licence and advisory checks.
-4. Secret scan (`gitleaks`).
+2. Licence and advisory checks. They come before anything is built, because a lint or a test already runs the build scripts and macros of a dependency.
+3. Secret scan (`gitleaks`).
+4. Lints and static analysis.
 5. Unit and property tests.
 6. Integration tests that need no external services.
 7. Coverage report with thresholds (section 2.7).
 
-Pre-commit hooks (installed in step 1.6) run steps 1, 2 and 4 on changed files. Because the command stops at the first failure, a separate `just check-all` runs every check and reports all failures together, which CI uses so one run shows every problem.
+Pre-commit hooks (installed in step 1.6) run steps 1, 3 and 4. The secret scan reads the staged changes. Format and lint read the whole workspace, and are skipped when no code is staged. Because the command stops at the first failure, a separate `just check-all` runs every check and reports all failures together, which CI uses so one run shows every problem.
 
 ### 2.7 Testing standards
 

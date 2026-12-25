@@ -2,7 +2,8 @@
 # Runs before each commit, once `just setup` has turned it on. Git refuses the commit when it fails.
 
 if ! command -v just >/dev/null; then
-    echo "pre-commit: just is not on PATH, so nothing was checked and nothing is committed" >&2
+    echo "pre-commit: just is not on PATH, so nothing was checked and nothing is committed." >&2
+    echo "A graphical git client may have a short PATH. See docs/toolchains.md." >&2
     exit 1
 fi
 

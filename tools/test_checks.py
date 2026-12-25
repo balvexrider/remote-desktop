@@ -18,8 +18,10 @@ import atexit
 import concurrent.futures
 import glob
 import hashlib
+import itertools
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -46,18 +48,18 @@ SPIKE_BUILD = tempfile.mkdtemp(prefix="checks-spike-")
 atexit.register(shutil.rmtree, SPIKE_BUILD, ignore_errors=True)
 
 # The tools and versions of the plan, written out here so that a tool dropped from checks.py is
-# noticed. The second name is the program that must be on PATH.
+# noticed. Each name is also that of the program that must be on PATH.
 TOOLS = (
-    ("rustc", "rustc", "1.101.0"),
-    ("just", "just", "1.60.0"),
-    ("cargo-deny", "cargo-deny", "0.22.3"),
-    ("cargo-audit", "cargo-audit", "0.23.0"),
-    ("cargo-machete", "cargo-machete", "0.10.1"),
-    ("cargo-llvm-cov", "cargo-llvm-cov", "0.9.4"),
-    ("shfmt", "shfmt", "3.15.0"),
-    ("shellcheck", "shellcheck", "0.12.0"),
-    ("cargo-geiger", "cargo-geiger", "0.14.0"),
-    ("gitleaks", "gitleaks", "8.30.1"),
+    ("rustc", "1.101.0"),
+    ("just", "1.60.0"),
+    ("cargo-deny", "0.22.3"),
+    ("cargo-audit", "0.23.0"),
+    ("cargo-machete", "0.10.1"),
+    ("cargo-llvm-cov", "0.9.4"),
+    ("shfmt", "3.15.0"),
+    ("shellcheck", "0.12.0"),
+    ("cargo-geiger", "0.14.0"),
+    ("gitleaks", "8.30.1"),
 )
 
 NEEDS_SH = "the made-up tools are sh scripts, which Windows cannot start"
@@ -94,8 +96,40 @@ RULE = "github-pat"
 OTHER_SECRET = 'api_' + f'key = "{MADE_UP[:40]}"'
 OTHER_RULE = "generic-api-key"
 
+# Of a problem in a manifest. Without the key the licence would no longer be noticed.
+OWN_LICENCE = (
+    "has `package.license`. A crate with a licence of its own is copied code and needs a licence review."
+    " Do not just remove the key."
+)
+
 GUARD_TESTS = ".claude/hooks/test_guard.py"
 HOOK = ".githooks/pre-commit"
+
+# One name for each part of each pattern of the paths that the secret scan does not read. The first
+# are those that gitleaks skips by its own rules, written out here to notice one that is dropped.
+SKIPPED = (
+    "tools/gitleaks.toml", "tools/.gitleaks.toml", ".gitleaks.toml.orig", "a.svg", "upper.SVG",
+    "a.doc", "a.docx", "a.xls", "a.xlsx", "a.pdf", "a.bin", "a.socket", "a.vsidx", "a.v2", "a.suo", "a.wsuo",
+    "a..dll", "a.pdb", "a.exe", "a.gltf", "go.mod", "go.sum", "go.work", "go.work.sum",
+    "vendor/modules.txt", "vendor/github.com/a.go", "vendor/golang.org/x/a.go",
+    "vendor/google.golang.org/a.go", "vendor/gopkg.in/a.go", "vendor/istio.io/a.go", "vendor/k8s.io/a.go",
+    "vendor/sigs.k8s.io/a.go", "gradlew", "gradlew.bat", "gradle.lockfile", "mvnw", "mvnw.cmd",
+    ".mvn/wrapper/MavenWrapperDownloader.java", "node_modules/a.js", "deno.lock", "npm-shrinkwrap.json",
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bower_components/a.js", "angular.js",
+    "bootstrap.min.js", "jquery-3.7.1.js", "plotly.js.map", "swagger-ui.js", "javascript.json",
+    "Pipfile.lock", "poetry.lock", "venv/lib/a.py", "env/lib64/a.py", "virtualenv/lib/a.py",
+    "lib/python3.11/a.py", "python/3.11/lib/a.py", "a-1.0.dist-info/a", "vendor/bundle/a.rb",
+    "vendor/ruby/a.rb", "a.gem", "verification-metadata.xml", "Database.refactorlog",
+)
+KEY_FILES = tuple(f"a.{end}" for end in ("jks", "keystore", "p8", "p12", "pfx", "der", "key", "pvk", "ppk"))
+ARCHIVES = ("upper.ZIP", *(
+    f"a.{end}" for end in ("zip", "gz", "tgz", "bz2", "xz", "7z", "rar", "tar", "jar", "aar", "apk", "ipa")
+))
+# Images and fonts are a stated limit. The others only look like one of the names above.
+NOT_REFUSED = (
+    "a.bmp", "a.gif", "a.jpg", "a.jpeg", "a.png", "a.tif", "a.tiff", "a.eot", "a.otf", "a.ttf", "a.woff",
+    "a.woff2", "zip.rs", "a.key.txt", "keys/a.txt", "tarp",
+)
 
 
 def clean_environment():
@@ -175,16 +209,33 @@ class Checks(unittest.TestCase):
 
     def touch_crates(self):
         """Before a build in the shared folder, or Cargo would take the crates for unchanged."""
-        for folder in ("spikes", "tools"):
-            for path, _, files in os.walk(os.path.join(self.copy, folder)):
-                for name in files:
-                    os.utime(os.path.join(path, name))
+        for path, folders, files in os.walk(self.copy):
+            if ".git" in folders:
+                folders.remove(".git")
+            for name in files:
+                os.utime(os.path.join(path, name))
 
-    def just_with_spike(self, *args):
+    def just_with_spike(self, *args, env=None):
         """For a recipe that may build the spike."""
         with SPIKE_LOCK:
             self.touch_crates()
-            return self.just(*args, env=dict(self.env, CARGO_TARGET_DIR=SPIKE_BUILD))
+            return self.just(*args, env=dict(env or self.env, CARGO_TARGET_DIR=SPIKE_BUILD))
+
+    def program(self, name, script):
+        """Makes a program out of sh commands, and gives an environment where it comes first on PATH."""
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write(f"#!/bin/sh\n{script}\n")
+        os.chmod(path, 0o755)
+        return dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+
+    def check_only(self, names):
+        """Leaves these checks in the list of `check`, for a case about the list itself."""
+        text, count = re.subn(r"(?m)^check: .*$", f"check: {names}", self.read("justfile"))
+        self.assertEqual(count, 1)
+        self.write("justfile", text)
 
     def assertFails(self, result, *texts):
         code, output = result
@@ -208,7 +259,7 @@ class Checks(unittest.TestCase):
         )
         self.write(f"{folder}/src/lib.rs", "#![forbid(unsafe_code)]\n")
         if member:
-            self.replace("Cargo.toml", 'members = ["tools/netem"', f'members = ["{folder}", "tools/netem"')
+            self.replace("Cargo.toml", "members = [", f'members = ["{folder}", ')
         self.git("add", folder)
 
     def update_lock(self, manifest="Cargo.toml", offline=True):
@@ -234,11 +285,12 @@ class Checks(unittest.TestCase):
                 f"== tools in {os.path.realpath(self.copy)}",
                 "== manifests",
                 "== cargo fmt", f"== cargo fmt, {spike}", "== shfmt",
-                "== cargo clippy", lint_of_spike, "== shellcheck",
                 "== cargo deny, Cargo.toml", f"== cargo deny, {spike}",
                 "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
                 "== cargo machete",
                 "== gitleaks, the history", "== gitleaks, the staged changes", "== gitleaks, the working copy",
+                # Only now, because these build the code of the dependencies.
+                "== cargo clippy", lint_of_spike, "== shellcheck",
                 "== cargo test", "== guard self-checks",
                 "== cargo llvm-cov",
             ],
@@ -258,12 +310,24 @@ class Checks(unittest.TestCase):
         self.assertIn("failed: fmt test coverage", output.splitlines())
 
     def test_check_all_goes_on(self):
-        # A fault of format alone, so that every later check can pass.
-        self.write("tools/netem/tests/planted.rs", "#[test]\nfn planted()    {}\n")
-        code, output = self.just_with_spike("check-all")
+        self.check_only("fmt manifests")
+        self.append("tools/netem/src/lib.rs", BADLY_FORMATTED)
+        code, output = self.just("check-all")
         self.assertEqual(code, 1, output)
-        self.assertIn("== cargo llvm-cov", output.splitlines())
+        self.assertIn("== manifests", output.splitlines())
         self.assertIn("failed: fmt", output.splitlines())
+
+    def test_check_says_that_all_passed(self):
+        self.check_only("fmt manifests")
+        for recipe in ("check", "check-all"):
+            code, output = self.just(recipe)
+            self.assertPasses((code, output), "== cargo fmt", "== manifests")
+            self.assertEqual(output.splitlines()[-1], "all checks passed")
+        # With this variable just runs none of the checks.
+        result = self.just("check", env=dict(self.env, JUST_NO_DEPS="true"))
+        self.assertFails(result, "JUST_NO_DEPS is set, so the checks may not have run")
+        self.assertNotIn("== ", result[1])
+        self.assertNotIn("all checks passed", result[1])
 
     # Format
 
@@ -279,8 +343,10 @@ class Checks(unittest.TestCase):
         self.assertFails(self.just("fmt"), "stream-spike/src/main.rs", "planted_format")
 
     def test_format_settings_above(self):
-        # rustfmt takes the settings of the nearest folder above that has some.
-        self.write("../rustfmt.toml", "disable_all_formatting = true\n")
+        # rustfmt takes the settings of the nearest folder above that has some, and in a folder those
+        # with the dot in the name.
+        for path in ("../rustfmt.toml", "rustfmt.toml"):
+            self.write(path, "disable_all_formatting = true\n")
         for path in ("tools/netem/src/lib.rs", f"{SPIKE}/src/main.rs"):
             self.append(path, BADLY_FORMATTED)
         self.assertFails(self.just("fmt"), "netem/src/lib.rs", "stream-spike/src/main.rs", "planted_format")
@@ -313,6 +379,20 @@ class Checks(unittest.TestCase):
         self.write(".editorconfig", "root = true\n[*]\nindent_style = space\nindent_size = 2\nignore = true\n")
         self.assertFails(self.just("fmt"), "== shfmt", HOOK, "+    true")
 
+    def test_line_endings(self):
+        """A clone as on Windows, where git may change the end of each line."""
+        self.git("clone", "-q", "-c", "core.autocrlf=true", self.copy, "../clone")
+        self.copy = os.path.join(self.tmp, "clone")
+        for path in (HOOK, "justfile", "tools/netem/src/lib.rs"):
+            self.assertNotIn(b"\r", pathlib.Path(self.copy, path).read_bytes(), path)
+        self.assertPasses(self.just("fmt"), "== shfmt")
+        self.set_up()
+        self.append("README.md", "Planted.\n")
+        self.assertAccepted(self.commit("-a"), "== gitleaks, the staged changes")
+        # No file of the repository is stored in another way than these settings ask for.
+        self.git("add", "--renormalize", ".")
+        self.assertEqual(self.git("status", "--short"), "")
+
     # Lint
 
     def test_lint_rust(self):
@@ -328,8 +408,10 @@ class Checks(unittest.TestCase):
             self.assertPasses(result, "skipped, it builds only on macOS")
 
     def test_lint_settings_above(self):
-        # clippy takes the settings of the nearest folder above that has some.
-        self.write("../clippy.toml", "too-many-arguments-threshold = 20\n")
+        # clippy takes the settings of the nearest folder above that has some, and in a folder those
+        # with the dot in the name.
+        for path in ("../clippy.toml", "clippy.toml"):
+            self.write(path, "too-many-arguments-threshold = 20\n")
         paths = ["tools/netem/src/lib.rs"]
         if sys.platform == "darwin":
             paths.append(f"{SPIKE}/src/main.rs")
@@ -360,10 +442,8 @@ class Checks(unittest.TestCase):
         self.append(HOOK, "echo $HOME\n")
         # Neither of these may switch the finding off.
         self.write(".shellcheckrc", "disable=SC2086\n")
-        env = dict(self.env, SHELLCHECK_OPTS="--exclude=SC2086", CARGO_TARGET_DIR=SPIKE_BUILD)
-        with SPIKE_LOCK:
-            self.touch_crates()
-            self.assertFails(self.just("lint", env=env), "== shellcheck", HOOK, "SC2086")
+        env = dict(self.env, SHELLCHECK_OPTS="--exclude=SC2086")
+        self.assertFails(self.just_with_spike("lint", env=env), "== shellcheck", HOOK, "SC2086")
 
     # Tests
 
@@ -399,26 +479,33 @@ class Checks(unittest.TestCase):
 
     # Coverage
 
+    def one_crate(self, code):
+        """Makes the workspace one small crate, so that these cases do not depend on ours."""
+        self.write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = []\nexclude = ["spikes", "tools/netem"]\n')
+        self.add_crate("tools/planted", "planted")
+        self.write("tools/planted/src/lib.rs", code)
+        self.update_lock()
+
     def test_low_coverage(self):
-        # About 40 lines that no test runs, which leaves some 73% covered. Many more would still fail
-        # with a far lower limit.
-        lines = "    x += 1;\n" * 37
-        self.append(
-            "tools/netem/src/lib.rs",
-            f"\n/// Planted.\npub fn planted(mut x: u64) -> u64 {{\n{lines}    x\n}}\n",
-        )
+        # Little below the limit. Far fewer would still fail with a far lower limit.
+        def function(name, lines):
+            return f"pub fn {name}(mut x: u64) -> u64 {{\n" + "    x += 1;\n" * (lines - 3) + "    x\n}\n"
+
+        self.one_crate(function("tested", 78) + function("untested", 22))
+        self.write("tools/planted/tests/planted.rs", "#[test]\nfn planted() {\n    planted::tested(1);\n}\n")
         # The tests pass and the report is printed, so it is the limit that fails.
         self.assertFails(
-            self.just("coverage"), "== cargo llvm-cov", "test result: ok", "TOTAL", "recipe `coverage` failed",
+            self.just("coverage"), "== cargo llvm-cov", "test result: ok. 1 passed", "TOTAL", "78.00%",
+            "recipe `coverage` failed",
         )
+        self.write("tools/planted/src/lib.rs", function("tested", 82) + function("untested", 18))
+        self.assertPasses(self.just("coverage"), "82.00%")
 
     def test_coverage_nothing_to_check(self):
         """Neither no test nor no crate may count as all lines covered."""
-        shutil.rmtree(os.path.join(self.copy, "tools/netem/tests"))
-        os.remove(os.path.join(self.copy, "tools/netem/src/relay.rs"))
-        self.write("tools/netem/src/lib.rs", "/// Planted.\npub fn planted() -> u8 {\n    1\n}\n")
+        self.one_crate("pub fn planted() -> u8 {\n    1\n}\n")
         self.assertFails(self.just("coverage"), "running 0 tests", "TOTAL", "0.00%")
-        self.write("tools/netem/src/lib.rs", "")
+        self.write("tools/planted/src/lib.rs", "")
         self.assertFails(self.just("coverage"), "no coverage data found")
         self.write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = []\nexclude = ["spikes", "tools"]\n')
         # Without members there is nothing that Cargo.lock could be locked to.
@@ -429,13 +516,9 @@ class Checks(unittest.TestCase):
 
     def cargo_stand_in(self):
         """A `cargo` that only says what it is given. rustup might download the real nightly."""
-        folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, "cargo")
-        with open(path, "w", encoding="utf-8", newline="\n") as file:
-            file.write('#!/bin/sh\necho "cargo was given: $*"\necho "flags: ${CARGO_ENCODED_RUSTFLAGS-not set}"\n')
-        os.chmod(path, 0o755)
-        return dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        return self.program(
+            "cargo", 'echo "cargo was given: $*"\necho "flags: ${CARGO_ENCODED_RUSTFLAGS-not set}"',
+        )
 
     def assertOnlyWith(self, recipe, args, message, code):
         """The recipe stops with `message`, until a file that is not yet tracked has `code`."""
@@ -518,6 +601,18 @@ class Checks(unittest.TestCase):
     def test_gpl_dev_dependency(self):
         self.add_gpl_crate("dev-dependencies")
         self.assertFails(self.just("deps"), "rejected", "GPL-3.0")
+
+    def test_gpl_dependency_beside_root_package(self):
+        # With a package in the root manifest cargo-deny would look at what that one needs, and at no
+        # other member.
+        self.add_gpl_crate("dependencies")
+        package = 'name = "root"\nversion = "0.1.0"\nedition = "2024"\npublish = false\n'
+        self.append("Cargo.toml", f"\n[package]\n{package}")
+        self.write("src/lib.rs", "#![forbid(unsafe_code)]\n")
+        self.update_lock()
+        self.assertFails(
+            self.just("deps", "--only", "deny"), "rejected", "GPL-3.0", "cargo deny for Cargo.lock failed",
+        )
 
     def test_git_dependency(self):
         # A name of its own, so that what Cargo keeps of it can be removed again.
@@ -625,14 +720,11 @@ class Checks(unittest.TestCase):
     def test_audit_old_index(self):
         # A stand-in, because the real tool could not be made to print this. The words are those of
         # cargo-audit 0.23.0, and it goes on to succeed.
-        folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder)
-        self.fake(
-            folder, "cargo-audit",
-            "Failed to download crates.io index. Data may be missing or stale when checking for yanked "
-            "packages.",
+        env = self.program(
+            "cargo-audit",
+            "echo 'Failed to download crates.io index. Data may be missing or stale when checking for "
+            "yanked packages.'",
         )
-        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
         self.assertFails(
             self.just("deps", "--only", "audit", env=env),
             "Failed to download crates.io index", "cargo audit for Cargo.lock has not checked everything",
@@ -692,20 +784,16 @@ class Checks(unittest.TestCase):
 
     def endless_tools(self):
         """Tools of `deps` that start a child and then wait. Both note their process ids."""
-        folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder)
         pids = os.path.join(self.tmp, "pids")
-        for program in ("cargo-deny", "cargo-audit", "cargo-machete"):
-            path = os.path.join(folder, program)
-            with open(path, "w", encoding="utf-8", newline="\n") as file:
-                # The child does not hold the output, or a child that is left would delay the test
-                # until it ends. exec, so that the tool is the process that waits.
-                file.write(
-                    f"#!/bin/sh\necho planted partial output\nsleep 60 >/dev/null 2>&1 &\n"
-                    f"echo $! >> '{pids}'\necho $$ >> '{pids}'\nexec sleep 60\n"
-                )
-            os.chmod(path, 0o755)
-        return pids, dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        for name in ("cargo-deny", "cargo-audit", "cargo-machete"):
+            # The child does not hold the output, or a child that is left would delay the test until it
+            # ends. exec, so that the tool is the process that waits.
+            env = self.program(
+                name,
+                f"echo planted partial output\nsleep 60 >/dev/null 2>&1 &\n"
+                f"echo $! >> '{pids}'\necho $$ >> '{pids}'\nexec sleep 60",
+            )
+        return pids, env
 
     def noted(self, pids):
         if not os.path.exists(pids):
@@ -857,11 +945,11 @@ class Checks(unittest.TestCase):
         self.assertFinds(self.just("secrets"), "the history")
 
     def test_secret_in_renamed_file(self):
-        # The rules skip the first path. Git shows a mere rename without the lines of the file.
-        self.add_secret("node_modules/planted.js")
+        # The rules skip an image. Git shows a mere rename without the lines of the file.
+        self.add_secret("planted.png")
         self.git("commit", "-q", "-m", "planted")
         self.assertPasses(self.just("secrets"))
-        self.git("mv", "node_modules/planted.js", "planted.js")
+        self.git("mv", "planted.png", "planted.txt")
         self.assertFinds(self.just("secrets"), "the staged changes", "the working copy")
         self.git("commit", "-q", "-m", "renamed")
         self.assertFinds(self.just("secrets"), "the history")
@@ -885,6 +973,59 @@ class Checks(unittest.TestCase):
                 self.assertFinds(result, "the staged changes", rule=rule)
                 self.assertIn(f"File:        {path}", result[1])
                 self.git("rm", "-q", "-f", path)
+
+    def assertUnreadable(self, result, paths, where=""):
+        self.assertFails(result)
+        message = f": the secret scan cannot read this file{where}. An exception is a change to tools/checks.py."
+        found = [line.removesuffix(message) for line in result[1].splitlines() if line.endswith(message)]
+        self.assertEqual(found, sorted(paths))
+
+    def test_unreadable_file(self):
+        """Files that gitleaks skips or cannot see into are refused by their name."""
+        for path in NOT_REFUSED:
+            self.write(path, "Planted.\n")
+        self.git("add", "-f", "-A")
+        self.assertPasses(self.just("secrets"))
+        self.git("commit", "-q", "-m", "images")
+        for paths in (SKIPPED, KEY_FILES, ARCHIVES):
+            with self.subTest(first=paths[0]):
+                try:
+                    for path in paths:
+                        self.write(path, "Planted.\n")
+                    self.git("add", "-f", "-A")
+                    self.assertUnreadable(self.just("secrets"), paths)
+                    self.assertUnreadable(self.just("secrets", "--staged"), paths)
+                finally:
+                    self.git("reset", "-q", "--hard")
+        self.assertEqual(self.git("check-ignore", "--no-index", *KEY_FILES).splitlines(), list(KEY_FILES))
+
+    def test_unreadable_file_in_history(self):
+        # One that a later commit removed, and one that only a merge brought in, on a branch that is not
+        # checked out.
+        self.git("checkout", "-q", "-b", "side")
+        self.write("side.der", "side\n")
+        self.git("add", "-f", "side.der")
+        self.commit_and_remove("side.der")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write("merge.zip", "merge\n")
+        self.git("add", "-f", "merge.zip")
+        self.git("commit", "-q", "-m", "merge")
+        self.git("checkout", "-q", "HEAD~1")
+        self.assertUnreadable(self.just("secrets"), ["merge.zip", "side.der"], " of the history")
+        self.assertPasses(self.just("secrets", "--staged"))
+
+    def test_unreadable_file_not_listed(self):
+        """Git cannot say which files there are, so none can be refused."""
+        self.write("tools/planted.txt", "Planted.\n")
+        self.git("add", "tools/planted.txt")
+        self.git("commit", "-q", "-m", "second")
+        self.damage(self.git("rev-parse", "HEAD~1:tools"))
+        self.assertFails(self.just("secrets"), "cannot list the files of the history with git")
+        self.write(".git/index", "planted")
+        for args in ([], ["--staged"]):
+            with self.subTest(args=args):
+                self.assertFails(self.just("secrets", *args), "cannot list the files of the index with git")
 
     def test_secret_staged(self):
         self.add_secret("README.md")
@@ -1005,16 +1146,11 @@ class Checks(unittest.TestCase):
     def test_secret_scan_old_git(self):
         # A stand-in for a git from before 2.31, which refuses this option. With one that ignored it,
         # a merge would be left out.
-        folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder)
-        path = os.path.join(folder, "git")
-        with open(path, "w", encoding="utf-8", newline="\n") as file:
-            file.write(
-                '#!/bin/sh\ncase "$*" in\n*--diff-merges=*) echo "fatal: unrecognized argument" >&2; exit 128 ;;\n'
-                f"esac\nexec '{shutil.which('git')}' \"$@\"\n"
-            )
-        os.chmod(path, 0o755)
-        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        env = self.program(
+            "git",
+            'case "$*" in\n*--diff-merges=*) echo "fatal: unrecognized argument" >&2; exit 128 ;;\nesac\n'
+            f"exec '{shutil.which('git')}' \"$@\"",
+        )
         self.assertFails(
             self.just("secrets", "--staged", env=env), "gitleaks for the staged changes has not checked everything",
         )
@@ -1058,7 +1194,7 @@ class Checks(unittest.TestCase):
         # As on Windows. With the second git refuses a file whose line endings it would change.
         self.git("config", "core.autocrlf", "true")
         self.git("config", "core.safecrlf", "true")
-        self.append("README.md", f"{SECRET}\n")
+        self.append("README.md", f"Planted.\r\n{SECRET}\n")
         self.assertFinds(self.just("secrets"), "the working copy")
 
     def damage(self, blob):
@@ -1178,17 +1314,105 @@ class Checks(unittest.TestCase):
         self.assertPasses(result, *texts)
         self.assertNotEqual(self.git("rev-parse", "HEAD"), self.head, "no commit was made")
 
+    def hooks_folder(self):
+        """Where git has to look for hooks: in the main checkout."""
+        return os.path.realpath(self.copy).replace(os.sep, "/") + "/.githooks"
+
+    def add_worktree(self, branch, *start):
+        self.git("worktree", "add", "-q", f"../{branch}", *start, branch)
+        return os.path.join(self.tmp, branch)
+
     def test_setup(self):
+        folder = self.hooks_folder()
         self.set_up()
-        self.assertEqual(self.git("config", "--local", "core.hooksPath"), ".githooks\n")
+        self.assertEqual(self.git("config", "--local", "core.hooksPath"), f"{folder}\n")
         self.git("config", "--unset", "core.hooksPath")
+        main = self.copy
+        self.copy = self.add_worktree("other", "-b")
+        self.set_up()
+        self.assertEqual(self.git("config", "--local", "core.hooksPath"), f"{folder}\n")
+        self.git("config", "--unset", "core.hooksPath")
+        # The hook of this worktree is still there, but not the one that would run.
+        missing = f"{folder}/pre-commit is missing or not executable"
+        hook = os.path.join(main, HOOK)
         if sys.platform != "win32":
             # Git leaves out a hook that is not executable, and the commit goes ahead.
-            os.chmod(os.path.join(self.copy, HOOK), 0o644)
-            self.assertFails(self.just("setup"), f"{HOOK} is missing or not executable")
-        os.remove(os.path.join(self.copy, HOOK))
-        self.assertFails(self.just("setup"), f"{HOOK} is missing or not executable")
+            os.chmod(hook, 0o644)
+            self.assertFails(self.just("setup"), missing)
+        os.remove(hook)
+        self.assertFails(self.just("setup"), missing)
+        self.copy = main
+        self.assertFails(self.just("setup"), missing)
+        # The folder above such a one is not a checkout.
+        self.git("restore", HOOK)
+        self.git("init", "-q", "--separate-git-dir", "../elsewhere")
+        self.assertFails(self.just("setup"), "elsewhere", "is not named .git")
         self.assertEqual(self.git("config", "--local", "--default", "none", "--get", "core.hooksPath"), "none\n")
+
+    def test_hook_off(self):
+        off = "warning: the pre-commit hook is off, run just setup"
+        folder = self.hooks_folder()
+
+        def assertWarns(*expected):
+            code, output = self.just("tools")
+            self.assertPasses((code, output))
+            self.assertEqual([line for line in output.splitlines() if "warning" in line], list(expected))
+
+        assertWarns(off)
+        # Git takes this one from the branch that is checked out, with every other hook there.
+        self.git("config", "core.hooksPath", ".githooks")
+        assertWarns(f"{off}: core.hooksPath is .githooks, not {folder}")
+        self.set_up()
+        assertWarns()
+        missing = f"{off}: {folder}/pre-commit is missing or not executable"
+        if sys.platform != "win32":
+            os.chmod(os.path.join(self.copy, HOOK), 0o644)
+            assertWarns(missing)
+        os.remove(os.path.join(self.copy, HOOK))
+        assertWarns(missing)
+
+    def test_hooks_of_a_branch(self):
+        """Only the hook of the main checkout runs, whatever the branch of a worktree has."""
+        ran = os.path.join(self.tmp, "ran")
+        self.git("checkout", "-q", "-b", "with")
+        for name in ("pre-commit", "post-checkout", "post-index-change", "post-commit"):
+            self.write(f".githooks/{name}", f"#!/bin/sh\necho {name} >> '{ran}'\n")
+            os.chmod(os.path.join(self.copy, ".githooks", name), 0o755)
+        self.git("add", ".githooks")
+        self.git("commit", "-q", "-m", "hooks")
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "without")
+        self.git("rm", "-q", "-r", ".githooks")
+        self.git("commit", "-q", "-m", "no hooks")
+        self.git("checkout", "-q", "main")
+        self.set_up()
+        main = self.copy
+        for branch in ("with", "without"):
+            with self.subTest(branch=branch):
+                self.copy = main
+                self.copy = self.add_worktree(branch)
+                self.head = self.git("rev-parse", "HEAD")
+                self.append("README.md", f"{SECRET}\n")
+                self.assertRefused(self.commit("-a"), RULE)
+                self.git("reset", "-q", "--hard")
+                self.append("README.md", "Planted.\n")
+                self.assertAccepted(self.commit("-a"), "== gitleaks, the staged changes")
+                self.assertFalse(os.path.exists(ran), "a hook of the branch ran")
+
+    def test_hook_unreadable_file(self):
+        self.write("old.zip", "Planted.\n")
+        self.git("add", "-f", "old.zip")
+        self.git("commit", "-q", "-m", "old")
+        self.set_up()
+        self.write("new.zip", "Planted.\n")
+        self.git("add", "-f", "new.zip")
+        result = self.commit()
+        self.assertRefused(result)
+        self.assertUnreadable(result, ["new.zip"])
+        self.git("reset", "-q", "--hard")
+        # To take one away is no reason to refuse the commit.
+        self.git("rm", "-q", "old.zip")
+        self.assertAccepted(self.commit(), "== gitleaks, the staged changes")
 
     def test_hook_mode(self):
         listed = subprocess.run(
@@ -1282,7 +1506,9 @@ class Checks(unittest.TestCase):
         folder, env = self.fake_tools()
         self.append("README.md", "Planted.\n")
         os.remove(os.path.join(folder, "just"))
-        self.assertRefused(self.commit("-a", env=env), "just is not on PATH")
+        self.assertRefused(
+            self.commit("-a", env=env), "just is not on PATH", "graphical git client", "docs/toolchains.md",
+        )
         os.symlink(JUST, os.path.join(folder, "just"))
         for name in ("env", "sed"):
             os.symlink(shutil.which(name), os.path.join(folder, name))
@@ -1341,10 +1567,7 @@ class Checks(unittest.TestCase):
         if sys.platform == "win32":
             return
         # A tool that says nothing and succeeds has checked nothing.
-        folder = os.path.join(self.tmp, "bin")
-        os.makedirs(folder)
-        self.fake(folder, "cargo-geiger", "")
-        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        env = self.program("cargo-geiger", "echo cargo-geiger")
         self.assertFails(
             self.just("geiger", env=env), "tools/netem/Cargo.toml: cargo geiger printed no report",
         )
@@ -1355,7 +1578,7 @@ class Checks(unittest.TestCase):
         self.add_crate("tools/copied", "copied", package='license = "GPL-3.0-only"\n')
         self.append(NETEM_MANIFEST, '\n[dependencies]\ncopied = { path = "../copied" }\n')
         self.update_lock()
-        self.assertFails(self.just("manifests"), "tools/copied/Cargo.toml: has `package.license`")
+        self.assertFails(self.just("manifests"), f"tools/copied/Cargo.toml: {OWN_LICENCE}")
 
     def test_uncovered_crate(self):
         self.add_crate("tools/stray", "stray", member=False)
@@ -1446,7 +1669,7 @@ class Checks(unittest.TestCase):
             ("has `project`", change(spike, "[package]", "[project]")),
             ("needs `publish = false`", change(NETEM_MANIFEST, "publish = false\n", "")),
             ("needs `publish = false`", change(spike, "publish = false\n", "")),
-            ("has `package.license`", in_package('license = "MIT"')),
+            (OWN_LICENCE, in_package('license = "MIT"')),
             # Either would switch off what the tests rely on, and hide a failing test.
             ("has `profile.dev`", after("Cargo.toml", "\n[profile.dev]\ndebug-assertions = false\n")),
             ("has `profile.test`", after("Cargo.toml", "\n[profile.test]\noverflow-checks = false\n")),
@@ -1508,6 +1731,41 @@ class Checks(unittest.TestCase):
         self.assertNotIn("Traceback", output)
         self.assertFails((code, output), "tools/stray-\\u65e5/Cargo.toml: not the root")
 
+    @unittest.skipIf(sys.platform == "win32", "Windows has no such file names")
+    def test_control_characters(self):
+        """A name must not end the line of its problem, nor tell the terminal to hide it."""
+        name, shown = "odd\n\x1b[2K\x9b", "odd\\n\\x1b[2K\\x9b"
+        self.add_crate(f"tools/{name}", "stray", member=False)
+        code, output = self.just("manifests")
+        self.assertFails((code, output))
+        self.assertIn(
+            f"tools/{shown}/Cargo.toml: not the root, a workspace member or a spike", output.splitlines(),
+        )
+        self.assertNotRegex(output, r"[\x1b\x9b]")
+        self.write(f"{name}.p8", f"{SECRET}\n")
+        self.git("add", "-f", "-A")
+        code, output = self.just("secrets")
+        # Gitleaks prints the name too.
+        self.assertFinds((code, output), "the staged changes", "the working copy")
+        self.assertUnreadable((code, output), [f"{shown}.p8"])
+        self.assertNotRegex(output, r"[\x1b\x9b]")
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_metadata_fails(self):
+        self.replace(f"{SPIKE}/Cargo.toml", 'version = "', 'version = "planted')
+        result = self.just("manifests")
+        # What Cargo says stays readable, on lines of its own.
+        self.assertFails(result, "while parsing major version number\n")
+        self.assertIn(f"{SPIKE}/Cargo.toml: cargo metadata failed", result[1].splitlines())
+        # A stand-in, because the real one has no such characters in what it says.
+        env = self.program("cargo", "printf 'planted\\033[2K\\n' >&2\nexit 1")
+        self.assertFails(self.just("manifests", env=env), "planted\\x1b[2K\n", "\ncargo metadata failed\n")
+
+    def test_submodule(self):
+        commit = self.git("rev-parse", "HEAD").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{commit},tools/other")
+        self.assertFails(self.just("manifests"), "tools/other: is a submodule")
+
     def test_manifests_nothing_to_check(self):
         root = self.read("Cargo.toml")
         self.write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = []\nexclude = ["spikes", "tools"]\n')
@@ -1550,37 +1808,47 @@ class Checks(unittest.TestCase):
         for name in ("sh", "git", "cargo"):
             os.symlink(shutil.which(name), os.path.join(folder, name))
         os.symlink(sys.executable, os.path.join(folder, "python3"))
-        for _, program, version in TOOLS:
-            self.fake(folder, program, version)
+        for name, version in TOOLS:
+            self.program(name, f"echo '{name} {version}'")
         # An empty Cargo home, or Cargo would find the real subcommands there first.
         env = dict(self.env, PATH=folder, CARGO_HOME=os.path.join(self.tmp, "cargo-home"))
         return folder, env
 
-    def fake(self, folder, program, version):
-        path = os.path.join(folder, program)
-        with open(path, "w", encoding="utf-8", newline="\n") as file:
-            file.write(f"#!/bin/sh\necho '{program} {version}'\n")
-        os.chmod(path, 0o755)
-
     @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
     def test_wrong_version(self):
-        folder, env = self.fake_tools()
+        _, env = self.fake_tools()
         self.assertPasses(self.just("tools", env=env), "== tools in ")
-        for name, program, version in TOOLS:
+        for name, version in TOOLS:
             with self.subTest(tool=name):
                 for wrong in ("0.0.1", f"{version}-nightly", "and no version"):
-                    self.fake(folder, program, wrong)
+                    self.program(name, f"echo '{name} {wrong}'")
                     self.assertFails(self.just("tools", env=env), f"wrong version: {name}", version)
-                self.fake(folder, program, version)
+                self.program(name, f"echo '{name} {version}'")
 
     @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
     def test_missing_tool(self):
         folder, env = self.fake_tools()
-        for name, program, version in TOOLS:
+        for name, version in TOOLS:
             with self.subTest(tool=name):
-                os.remove(os.path.join(folder, program))
+                os.remove(os.path.join(folder, name))
                 self.assertFails(self.just("tools", env=env), f"not found or does not run: {name}")
-                self.fake(folder, program, version)
+                self.program(name, f"echo '{name} {version}'")
+
+    def test_documented_versions(self):
+        """The table in docs/toolchains.md names the same tools and versions as `just tools`."""
+        rows = [
+            [cell.strip() for cell in line.strip("|").split("|")]
+            for line in self.read("docs/toolchains.md").splitlines() if line.startswith("|")
+        ]
+        start = next(i for i, row in enumerate(rows) if row[:3] == ["Tool", "Version", "Licence"]) + 2
+        tools = list(itertools.takewhile(lambda row: row[0] != "File", rows[start:]))
+        documented = {row[0]: row[1] for row in tools}
+        self.assertEqual(len(documented), len(tools), "a tool is there twice")
+        # Not in use yet. rustc has a table of its own.
+        for name in ("actionlint", "cargo-fuzz"):
+            documented.pop(name, None)
+        documented["rustc"] = next(row[1] for row in rows if row[0] == "Stable").split(",")[0]
+        self.assertEqual(documented, dict(TOOLS))
 
     def test_old_python(self):
         script = (

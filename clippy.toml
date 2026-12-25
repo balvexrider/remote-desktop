@@ -1,2 +1,0 @@
-# No settings, on purpose. Without this file clippy would take one from a folder further up, which
-# could switch a check off. It also serves the spikes.

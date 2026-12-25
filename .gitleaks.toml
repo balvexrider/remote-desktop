@@ -1,5 +1,6 @@
-# The rules of the secret scan, for `just secrets`. The default rules skip some files by their
-# path, this one too, so a secret in here is not found.
+# The rules of the secret scan, for `just secrets`. The default rules skip some files by their path.
+# tools/checks.py refuses those, except images, fonts and this file. A secret in one of these is not
+# found.
 [extend]
 useDefault = true
 
