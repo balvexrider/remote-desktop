@@ -1,0 +1,36 @@
+# The dependency rules of guide sections 2.3 and 2.5. `just deps` reads them.
+
+[graph]
+all-features = true
+
+[licenses]
+# MPL-2.0 is not listed, because each use needs approval. The AOMedia patent licence has no SPDX
+# name and is added with the first AV1 dependency.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+]
+include-dev = true
+private = { ignore = true }
+unused-allowed-license = "allow"
+
+[bans]
+wildcards = "deny"
+allow-wildcard-paths = true
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "deny"
+unsound = "all"
+# An unmaintained crate that only a dependency uses is not ours to replace. cargo audit prints it.
+unmaintained = "workspace"

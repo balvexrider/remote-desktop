@@ -1,7 +1,7 @@
 # The local checks of guide section 2.6.
 
 # Stops at the first failure. A new check is added to this line only, check-all reads it.
-check: tools manifests fmt lint test
+check: tools manifests fmt lint deps test
 
 # Runs every check of `check`, then names those that failed.
 check-all:
@@ -50,6 +50,14 @@ lint:
         cargo clippy --manifest-path "$manifest" --workspace --all-targets --all-features --locked -- -D warnings || failed=1; \
     done; \
     exit $failed
+
+# Licences, sources, known vulnerabilities and unused dependencies. `--only NAME` runs one part.
+deps *args:
+    @python3 -B tools/checks.py deps {{ args }}
+
+# Reports the unsafe code of each crate and its dependencies. Not part of `check`.
+geiger:
+    @python3 -B tools/checks.py geiger
 
 # `args` go to cargo test.
 test *args:

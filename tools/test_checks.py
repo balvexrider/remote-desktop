@@ -9,7 +9,9 @@ test_clean_copy_passes shows that the same copy passes without a fault.
 
 import atexit
 import concurrent.futures
+import glob
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -156,28 +158,35 @@ class Checks(unittest.TestCase):
         for text in texts:
             self.assertIn(text, output)
 
-    def add_crate(self, folder, name, package="", tables="", member=True):
+    def add_crate(self, folder, name, package="", tables="", member=True, private=True):
         """A small tracked crate of ours, as a workspace member unless `member` is false."""
+        publish = "publish = false\n" if private else ""
         self.write(
             f"{folder}/Cargo.toml",
             f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n'
-            f"publish = false\n{package}\n{tables}",
+            f"{publish}{package}\n{tables}",
         )
         self.write(f"{folder}/src/lib.rs", "#![forbid(unsafe_code)]\n")
         if member:
             self.replace("Cargo.toml", 'members = ["tools/netem"', f'members = ["{folder}", "tools/netem"')
         self.git("add", folder)
 
-    def update_lock(self):
+    def update_lock(self, manifest="Cargo.toml", offline=True):
         subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--offline"],
+            ["cargo", "metadata", "--format-version", "1", "--manifest-path", manifest,
+             *(["--offline"] if offline else [])],
             cwd=self.copy, env=self.env, check=True, stdout=subprocess.DEVNULL,
         )
 
     # Everything together
 
     def test_clean_copy_passes(self):
-        self.assertPasses(self.just_with_spike("check-all"), "all checks passed")
+        self.assertPasses(
+            self.just_with_spike("check-all"),
+            "== cargo deny, Cargo.toml", f"== cargo deny, {SPIKE}/Cargo.toml",
+            "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
+            "== cargo machete", "all checks passed",
+        )
 
     def test_check_stops(self):
         self.write("tools/netem/tests/planted.rs", BADLY_FORMATTED_FAILING_TEST)
@@ -219,6 +228,8 @@ class Checks(unittest.TestCase):
         shutil.rmtree(os.path.join(self.copy, "spikes"))
         self.assertFails(self.just("fmt"), "no spikes/*/Cargo.toml")
         self.assertFails(self.just("lint"), "no spikes/*/Cargo.toml")
+        self.assertFails(self.just("deps"), "no spikes/*/Cargo.toml")
+        self.assertFails(self.just("geiger"), "no spikes/*/Cargo.toml")
 
     # Lint
 
@@ -265,6 +276,175 @@ class Checks(unittest.TestCase):
     def test_netem_dev(self):
         self.add_netem_user("dev-dependencies")
         self.assertPasses(self.just("test"), "== guard self-checks")
+
+    # Dependencies
+
+    def add_gpl_crate(self, table):
+        """A copied crate: not ours to publish, and no `publish = false` to hide its licence."""
+        self.add_crate(
+            "tools/copied", "copied", package='license = "GPL-3.0-only"\n', member=False, private=False,
+        )
+        self.append(NETEM_MANIFEST, f'\n[{table}]\ncopied = {{ path = "../copied" }}\n')
+        self.update_lock()
+        # The spike takes netem's normal dependencies with it.
+        self.update_lock(f"{SPIKE}/Cargo.toml")
+
+    def test_gpl_dependency(self):
+        self.add_gpl_crate("dependencies")
+        # The other parts run even though the first has failed.
+        self.assertFails(
+            self.just("deps"), "rejected", "GPL-3.0", "== cargo audit, Cargo.lock", "== cargo machete",
+        )
+
+    def test_gpl_dev_dependency(self):
+        self.add_gpl_crate("dev-dependencies")
+        self.assertFails(self.just("deps"), "rejected", "GPL-3.0")
+
+    def test_git_dependency(self):
+        # A name of its own, so that what Cargo keeps of it can be removed again.
+        name = f"planted-{os.path.basename(self.tmp)}"
+        repo = os.path.join(self.tmp, name)
+        os.makedirs(os.path.join(repo, "src"))
+        with open(os.path.join(repo, "Cargo.toml"), "w", encoding="utf-8") as file:
+            file.write('[package]\nname = "planted"\nversion = "0.1.0"\nlicense = "MIT"\n')
+        pathlib.Path(repo, "src", "lib.rs").touch()
+        identity = ("-c", "user.name=planted", "-c", "user.email=planted@example.invalid")
+        for command in (("init", "-q"), ("add", "-A"), ("commit", "-q", "--no-gpg-sign", "-m", "planted")):
+            subprocess.run(["git", *identity, *command], cwd=repo, env=self.env, check=True)
+        home = self.env.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+        for kind in ("db", "checkouts"):
+            self.addCleanup(
+                lambda pattern=os.path.join(home, "git", kind, f"{name}-*"): [
+                    shutil.rmtree(found, ignore_errors=True) for found in glob.glob(pattern)
+                ]
+            )
+        uri = pathlib.Path(repo).as_uri()
+        self.append(NETEM_MANIFEST, f'\n[dev-dependencies]\nplanted = {{ git = "{uri}" }}\n')
+        # Cargo reads no git repository offline, not even one on this disk.
+        self.update_lock(offline=False)
+        self.assertFails(self.just("deps"), "source-not-allowed")
+
+    def test_wildcard_dependency(self):
+        # The spike uses libc, so this needs no download.
+        self.append(NETEM_MANIFEST, '\n[dev-dependencies]\nlibc = "*"\n')
+        self.update_lock()
+        self.assertFails(self.just("deps"), "error[wildcard]")
+
+    def test_known_vulnerability(self):
+        # An empty stand-in for smallvec 1.6.0 takes the place of crates.io, so the lock file names
+        # the real registry and nothing is downloaded.
+        self.write(
+            "planted/smallvec/Cargo.toml",
+            '[package]\nname = "smallvec"\nversion = "1.6.0"\nlicense = "MIT"\n',
+        )
+        self.write("planted/smallvec/src/lib.rs", "")
+        self.write("planted/smallvec/.cargo-checksum.json", f'{{"files":{{}},"package":"{"0" * 64}"}}')
+        self.write(
+            ".cargo/config.toml",
+            '[source.crates-io]\nreplace-with = "planted"\n\n[source.planted]\ndirectory = "planted"\n',
+        )
+        self.append(NETEM_MANIFEST, '\n[dev-dependencies]\nsmallvec = "=1.6.0"\n')
+        self.update_lock()
+        for part, other in (("deny", "audit"), ("audit", "deny")):
+            with self.subTest(part=part):
+                code, output = self.just("deps", "--only", part)
+                self.assertFails((code, output), f"== cargo {part}", "RUSTSEC-2021-0003")
+                self.assertNotIn(f"== cargo {other}", output)
+
+    def test_exceptions_file(self):
+        self.add_gpl_crate("dependencies")
+        allow = 'exceptions = [{ crate = "copied", allow = ["GPL-3.0-only"] }]\n'
+        # The last is above the repository. cargo-deny looks there when the manifest path it is
+        # given is absolute.
+        inside = ("deny.exceptions.toml", ".config/deny.exceptions.toml")
+        for path in (*inside, "../.cargo/deny.exceptions.toml"):
+            with self.subTest(path=path):
+                self.write(path, allow)
+                code, output = self.just("deps")
+                self.assertFails((code, output), f"{path}: cargo-deny reads this file")
+                if path in inside:
+                    # The file does allow the crate, so only the check of its presence stops it.
+                    self.assertNotIn("rejected", output)
+                os.remove(os.path.join(self.copy, path))
+
+    def test_advisories_offline(self):
+        env = dict(self.env, CARGO_HOME=os.path.join(self.tmp, "cargo-home"))
+        for name in ("http_proxy", "https_proxy", "all_proxy"):
+            env[name] = env[name.upper()] = "http://127.0.0.1:9"
+        env["CARGO_HTTP_PROXY"] = env["http_proxy"]
+        env.pop("no_proxy", None)
+        env.pop("NO_PROXY", None)
+        for part, heading, reason in (
+            ("deny", "== cargo deny, Cargo.toml", "failed to fetch advisory database"),
+            ("audit", "== cargo audit, Cargo.lock", "couldn't fetch advisory database"),
+        ):
+            with self.subTest(part=part):
+                self.assertFails(self.just("deps", "--only", part, env=env), heading, reason)
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_tool_never_finishes(self):
+        # Short in this copy only. checks.py takes the limit from nowhere else.
+        self.replace("tools/checks.py", "TOOL_LIMIT = 15 * 60\n", "TOOL_LIMIT = 5\n")
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder)
+        pids = os.path.join(self.tmp, "pids")
+        for program in ("cargo-deny", "cargo-audit", "cargo-machete"):
+            path = os.path.join(folder, program)
+            with open(path, "w", encoding="utf-8", newline="\n") as file:
+                # exec, so that the tool is the process that waits. It ends by itself in the end.
+                file.write(f"#!/bin/sh\necho $$ >> '{pids}'\nexec sleep 60\n")
+            os.chmod(path, 0o755)
+        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        stopped = "did not finish within 5 seconds and was stopped"
+        locks = ("Cargo.lock", f"{SPIKE}/Cargo.lock")
+        for part, texts in (
+            ("deny", [f"cargo deny for {lock} {stopped}" for lock in locks]),
+            ("audit", [f"cargo audit for {lock} {stopped}" for lock in locks]),
+            ("unused", [f"cargo machete {stopped}"]),
+        ):
+            with self.subTest(part=part):
+                self.assertFails(self.just("deps", "--only", part, env=env), *texts)
+                with open(pids, encoding="utf-8") as file:
+                    started = [int(line) for line in file]
+                self.assertTrue(started)
+                # A process that is left would still hold its locks.
+                for pid in started:
+                    self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+                os.remove(pids)
+
+    def test_unused_dependency(self):
+        self.add_crate("tools/spare", "planted-spare", member=False)
+        self.append(NETEM_MANIFEST, '\n[dependencies]\nplanted-spare = { path = "../spare" }\n')
+        self.update_lock()
+        self.update_lock(f"{SPIKE}/Cargo.toml")
+        # An ignore file must not hide the member from the check.
+        self.write("tools/netem/.ignore", "Cargo.toml\n")
+        self.assertFails(self.just("deps"), "== cargo machete", "\tplanted-spare")
+
+    def test_unreadable_manifest(self):
+        self.write("tools/netem/broken/Cargo.toml", "[dependencies\n")
+        self.assertFails(self.just("deps"), "error when handling", "cargo machete could not read")
+
+    # Unsafe code
+
+    def test_geiger_reports(self):
+        code, output = self.just("geiger")
+        self.assertPasses((code, output))
+        lines = output.splitlines()
+        for crate in ("netem 0.1.0", "stream-spike 0.1.0"):
+            self.assertTrue(any(line.endswith(f" {crate}") for line in lines), output)
+        # cargo geiger cleans the build folder it uses, so it has one of its own.
+        self.assertTrue(os.path.isdir(os.path.join(self.copy, "target", "geiger")))
+        if sys.platform == "win32":
+            return
+        # A tool that says nothing and succeeds has checked nothing.
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder)
+        self.fake(folder, "cargo-geiger", "")
+        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        self.assertFails(
+            self.just("geiger", env=env), "tools/netem/Cargo.toml: cargo geiger printed no report",
+        )
 
     # Manifests
 
@@ -338,6 +518,11 @@ class Checks(unittest.TestCase):
             ("needs `publish = false`", change(NETEM_MANIFEST, "publish = false\n", "")),
             ("needs `publish = false`", change(spike, "publish = false\n", "")),
             ("has `package.license`", in_package('license = "MIT"')),
+            # Either would switch off what the tests rely on, and hide a failing test.
+            ("has `profile.dev`", after("Cargo.toml", "\n[profile.dev]\ndebug-assertions = false\n")),
+            ("has `profile.test`", after("Cargo.toml", "\n[profile.test]\noverflow-checks = false\n")),
+            ("has `profile.dev`", after(spike, "\n[profile.dev]\noverflow-checks = false\n")),
+            ("has `profile.test`", after(spike, "\n[profile.test]\ndebug-assertions = false\n")),
             ("has a `license-file` other than the root LICENSE",
              change(NETEM_MANIFEST, '"../../LICENSE"', '"COPYING"')),
         ]
@@ -388,6 +573,11 @@ class Checks(unittest.TestCase):
             self.just("manifests", env=env),
             "tools/stray-\u00e9/Cargo.toml: not the root, a workspace member or a spike",
         )
+        # An output encoding that cannot show the name must still name the path.
+        self.add_crate("tools/stray-\u65e5", "other-stray", member=False)
+        code, output = self.just("manifests", env=dict(env, PYTHONIOENCODING="cp1252"))
+        self.assertNotIn("Traceback", output)
+        self.assertFails((code, output), "tools/stray-\\u65e5/Cargo.toml: not the root")
 
     def test_manifests_nothing_to_check(self):
         root = self.read("Cargo.toml")
