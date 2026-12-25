@@ -414,6 +414,9 @@ def scan_changes(name, working_copy, env):
     if paths is None:
         return problem
     objects, index = (os.path.join(ROOT, path) for path in paths.splitlines())
+    # To git a missing index is an empty one, so the scan would find nothing and pass.
+    if not os.path.exists(index):
+        return [f"git has no index, so {name} cannot be scanned: {index}"]
     # The first would write a part of the index into the repository. The second could make a mere
     # warning about line endings an error.
     settings = ("-c", "core.splitIndex=false", "-c", "core.safecrlf=false")
@@ -428,9 +431,8 @@ def scan_changes(name, working_copy, env):
         for role in ("AUTHOR", "COMMITTER"):
             env[f"GIT_{role}_NAME"] = env[f"GIT_{role}_EMAIL"] = "scan"
         os.mkdir(env["GIT_OBJECT_DIRECTORY"])
-        if os.path.exists(index):
-            # With its time, by which git tells whether a file may have changed since.
-            shutil.copy2(index, env["GIT_INDEX_FILE"])
+        # With its time, by which git tells whether a file may have changed since.
+        shutil.copy2(index, env["GIT_INDEX_FILE"])
         if working_copy and git(*settings, "add", "--update", env=env) is None:
             return problem
         tree = git(*settings, "write-tree", env=env)

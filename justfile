@@ -1,7 +1,10 @@
 # The local checks of guide section 2.6.
 
+# For Miri and fuzzing only. Everything else uses the toolchain of rust-toolchain.toml.
+nightly := "nightly-2026-12-15"
+
 # Stops at the first failure. A new check is added to this line only, check-all reads it.
-check: tools manifests fmt lint deps secrets test
+check: tools manifests fmt lint deps secrets test coverage
 
 # Runs every check of `check`, then names those that failed.
 check-all:
@@ -95,6 +98,28 @@ test *args:
     echo "== guard self-checks"; \
     python3 -B .claude/hooks/test_guard.py || failed=1; \
     exit $failed
+
+# Fails below 80% of lines, and without a crate or a test to measure.
+coverage:
+    @echo "== cargo llvm-cov"; \
+    cargo llvm-cov --workspace --all-features --locked --summary-only --fail-under-lines 80
+
+# Miri and fuzzing are not part of `check`. Each recipe looks in the Rust files, untracked ones too,
+# for what it is there for, so it starts to run when there is some. Any use of the word counts, so
+# that a doubt runs the tool. Spikes are thrown away, so their unsafe code does not count.
+miri *args:
+    @found=0; git grep --untracked -qwF unsafe -- '*.rs' ':(exclude)spikes' || found=$?; \
+    if [ $found = 1 ]; then echo 'no crate has `unsafe` code, so there is nothing for Miri to check'; exit 1; fi; \
+    if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
+    echo "== cargo miri"; \
+    cargo +{{ nightly }} miri {{ args }}
+
+fuzz *args:
+    @found=0; git grep --untracked -qF 'fuzz_target!' -- '*.rs' || found=$?; \
+    if [ $found = 1 ]; then echo "no crate has a fuzz target, so there is nothing to fuzz"; exit 1; fi; \
+    if [ $found != 0 ]; then echo "cannot search the Rust files"; exit 1; fi; \
+    echo "== cargo fuzz"; \
+    cargo +{{ nightly }} fuzz {{ args }}
 
 # Shows that each check fails for its own fault. `names` picks some of the cases.
 test-checks *names:

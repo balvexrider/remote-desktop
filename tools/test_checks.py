@@ -209,13 +209,27 @@ class Checks(unittest.TestCase):
     # Everything together
 
     def test_clean_copy_passes(self):
-        self.assertPasses(
-            self.just_with_spike("check-all"),
-            "== cargo deny, Cargo.toml", f"== cargo deny, {SPIKE}/Cargo.toml",
-            "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
-            "== cargo machete", "== shfmt", "== shellcheck", "== gitleaks, the history",
-            "== gitleaks, the staged changes", "== gitleaks, the working copy",
-            "all checks passed",
+        code, output = self.just_with_spike("check-all")
+        self.assertPasses((code, output), "all checks passed")
+        spike = f"{SPIKE}/Cargo.toml"
+        lint_of_spike = f"== cargo clippy, {spike}"
+        if sys.platform != "darwin":
+            lint_of_spike += ": skipped, it builds only on macOS"
+        # Every heading in order, so that a part of a check that no longer runs is noticed.
+        self.assertEqual(
+            [line for line in output.splitlines() if line.startswith("== ")],
+            [
+                f"== tools in {os.path.realpath(self.copy)}",
+                "== manifests",
+                "== cargo fmt", f"== cargo fmt, {spike}", "== shfmt",
+                "== cargo clippy", lint_of_spike, "== shellcheck",
+                "== cargo deny, Cargo.toml", f"== cargo deny, {spike}",
+                "== cargo audit, Cargo.lock", f"== cargo audit, {SPIKE}/Cargo.lock",
+                "== cargo machete",
+                "== gitleaks, the history", "== gitleaks, the staged changes", "== gitleaks, the working copy",
+                "== cargo test", "== guard self-checks",
+                "== cargo llvm-cov",
+            ],
         )
 
     def test_check_stops(self):
@@ -229,7 +243,15 @@ class Checks(unittest.TestCase):
         self.write("tools/netem/tests/planted.rs", BADLY_FORMATTED_FAILING_TEST)
         code, output = self.just_with_spike("check-all")
         self.assertFails((code, output), "== cargo test", "planted_failure")
-        self.assertIn("failed: fmt test", output.splitlines())
+        self.assertIn("failed: fmt test coverage", output.splitlines())
+
+    def test_check_all_goes_on(self):
+        # A fault of format alone, so that every later check can pass.
+        self.write("tools/netem/tests/planted.rs", "#[test]\nfn planted()    {}\n")
+        code, output = self.just_with_spike("check-all")
+        self.assertEqual(code, 1, output)
+        self.assertIn("== cargo llvm-cov", output.splitlines())
+        self.assertIn("failed: fmt", output.splitlines())
 
     # Format
 
@@ -321,6 +343,77 @@ class Checks(unittest.TestCase):
     def test_netem_dev(self):
         self.add_netem_user("dev-dependencies")
         self.assertPasses(self.just("test"), "== guard self-checks")
+
+    # Coverage
+
+    def test_low_coverage(self):
+        # Far more lines than netem has, and no test runs one of them.
+        lines = "    x += 1;\n" * 1000
+        self.append(
+            "tools/netem/src/lib.rs",
+            f"\n/// Planted.\npub fn planted(mut x: u64) -> u64 {{\n{lines}    x\n}}\n",
+        )
+        # The tests pass and the report is printed, so it is the limit that fails.
+        self.assertFails(
+            self.just("coverage"), "== cargo llvm-cov", "test result: ok", "TOTAL", "recipe `coverage` failed",
+        )
+
+    def test_coverage_nothing_to_check(self):
+        """Neither no test nor no crate may count as all lines covered."""
+        shutil.rmtree(os.path.join(self.copy, "tools/netem/tests"))
+        os.remove(os.path.join(self.copy, "tools/netem/src/relay.rs"))
+        self.write("tools/netem/src/lib.rs", "/// Planted.\npub fn planted() -> u8 {\n    1\n}\n")
+        self.assertFails(self.just("coverage"), "running 0 tests", "TOTAL", "0.00%")
+        self.write("tools/netem/src/lib.rs", "")
+        self.assertFails(self.just("coverage"), "no coverage data found")
+        self.write("Cargo.toml", '[workspace]\nresolver = "3"\nmembers = []\nexclude = ["spikes", "tools"]\n')
+        # Without members there is nothing that Cargo.lock could be locked to.
+        os.remove(os.path.join(self.copy, "Cargo.lock"))
+        self.assertFails(self.just("coverage"), "recipe `coverage` failed")
+
+    # Miri and fuzzing
+
+    def cargo_stand_in(self):
+        """A `cargo` that only says what it is given. rustup might download the real nightly."""
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder)
+        path = os.path.join(folder, "cargo")
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write('#!/bin/sh\necho "cargo was given: $*"\n')
+        os.chmod(path, 0o755)
+        return dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+
+    def assertOnlyWith(self, recipe, args, message, code):
+        """The recipe stops with `message`, until a file that is not yet tracked has `code`."""
+        env = self.cargo_stand_in()
+        result = self.just(recipe, *args, env=env)
+        self.assertFails(result, message)
+        self.assertNotIn("cargo was given", result[1])
+        self.write("tools/netem/src/planted.rs", code)
+        self.assertPasses(
+            self.just(recipe, *args, env=env),
+            f"== cargo {recipe}", f"cargo was given: +nightly-2026-12-15 {recipe} {' '.join(args)}",
+        )
+        # Not knowing is no reason to say that there is nothing to do.
+        shutil.rmtree(os.path.join(self.copy, ".git"))
+        result = self.just(recipe, *args, env=env)
+        self.assertFails(result, "cannot search the Rust files")
+        self.assertNotIn(message, result[1])
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_miri_not_needed(self):
+        # The spike has `unsafe` code, which does not count, as spikes are thrown away.
+        self.assertOnlyWith(
+            "miri", ["test"], "no crate has `unsafe` code",
+            "pub fn planted(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n",
+        )
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_fuzz_not_needed(self):
+        self.assertOnlyWith(
+            "fuzz", ["run", "planted"], "no crate has a fuzz target",
+            "#![no_main]\nlibfuzzer_sys::fuzz_target!(|data: &[u8]| {});\n",
+        )
 
     # Dependencies
 
@@ -899,6 +992,16 @@ class Checks(unittest.TestCase):
         self.add_secret()
         self.damage(self.git("rev-parse", ":notes.txt"))
         self.assertFails(self.just("secrets", "--staged"), "git cannot put together the staged changes")
+
+    def test_secret_scan_no_index(self):
+        # Without it nothing is staged and no file is tracked, so both scans would find nothing.
+        os.remove(os.path.join(self.copy, ".git", "index"))
+        self.append("README.md", f"{SECRET}\n")
+        self.assertFails(
+            self.just("secrets"),
+            "no index, so the staged changes cannot be scanned",
+            "no index, so the working copy cannot be scanned",
+        )
 
     def test_secret_scan_nothing_in_history(self):
         shutil.rmtree(os.path.join(self.copy, ".git"))
