@@ -13,6 +13,7 @@ import glob
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -330,26 +331,107 @@ class Checks(unittest.TestCase):
         self.update_lock()
         self.assertFails(self.just("deps"), "error[wildcard]")
 
-    def test_known_vulnerability(self):
-        # An empty stand-in for smallvec 1.6.0 takes the place of crates.io, so the lock file names
-        # the real registry and nothing is downloaded.
+    def plant_registry_crate(self, name, version):
+        """A lock file that names crates.io, with an empty stand-in so that nothing is downloaded."""
         self.write(
-            "planted/smallvec/Cargo.toml",
-            '[package]\nname = "smallvec"\nversion = "1.6.0"\nlicense = "MIT"\n',
+            f"planted/{name}/Cargo.toml",
+            f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "MIT"\n',
         )
-        self.write("planted/smallvec/src/lib.rs", "")
-        self.write("planted/smallvec/.cargo-checksum.json", f'{{"files":{{}},"package":"{"0" * 64}"}}')
+        self.write(f"planted/{name}/src/lib.rs", "")
+        self.write(f"planted/{name}/.cargo-checksum.json", f'{{"files":{{}},"package":"{"0" * 64}"}}')
         self.write(
             ".cargo/config.toml",
             '[source.crates-io]\nreplace-with = "planted"\n\n[source.planted]\ndirectory = "planted"\n',
         )
-        self.append(NETEM_MANIFEST, '\n[dev-dependencies]\nsmallvec = "=1.6.0"\n')
+        self.append(NETEM_MANIFEST, f'\n[dev-dependencies]\n{name} = "={version}"\n')
         self.update_lock()
+
+    def test_known_vulnerability(self):
+        self.plant_registry_crate("smallvec", "1.6.0")
         for part, other in (("deny", "audit"), ("audit", "deny")):
             with self.subTest(part=part):
                 code, output = self.just("deps", "--only", part)
                 self.assertFails((code, output), f"== cargo {part}", "RUSTSEC-2021-0003")
                 self.assertNotIn(f"== cargo {other}", output)
+
+    def test_audit_config_file(self):
+        self.plant_registry_crate("smallvec", "1.6.0")
+        # Hides the advisory, and passes without the network.
+        settings = (
+            '[advisories]\nignore = ["RUSTSEC-2021-0003"]\n\n[database]\nfetch = false\nstale = true\n\n'
+            "[yanked]\nenabled = false\n"
+        )
+        # A Cargo home of its own, with a copy of the database. The real one is only read.
+        home = os.path.join(self.tmp, "cargo-home")
+        real = self.env.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+        shutil.copytree(os.path.join(real, "advisory-db"), os.path.join(home, "advisory-db"))
+        for path, env in (
+            (".cargo/audit.toml", self.env),
+            (os.path.join(home, "audit.toml"), dict(self.env, CARGO_HOME=home)),
+        ):
+            with self.subTest(path=path):
+                self.write(path, settings)
+                self.assertFails(
+                    self.just("deps", "--only", "audit", env=env), f"{path}: cargo audit obeys this file",
+                )
+                os.remove(os.path.join(self.copy, path))
+
+    def test_yanked_crate(self):
+        # A version that crates.io has withdrawn, with no advisory of its own.
+        self.plant_registry_crate("libc", "0.2.165")
+        self.assertFails(self.just("deps", "--only", "audit"), "yanked", "cargo audit for Cargo.lock failed")
+
+    def test_yanked_check_not_done(self):
+        # The index has no such crate, so whether it is yanked cannot be known.
+        self.plant_registry_crate("planted-not-in-any-index", "1.0.0")
+        for part, said, problem in (
+            ("deny", "index-failure", "failed"),
+            # cargo audit succeeds all the same, so this rests on the words of the real tool.
+            ("audit", "couldn't check if the package is yanked", "has not checked everything"),
+        ):
+            with self.subTest(part=part):
+                self.assertFails(
+                    self.just("deps", "--only", part), said, f"cargo {part} for Cargo.lock {problem}",
+                )
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_audit_old_index(self):
+        # A stand-in, because the real tool could not be made to print this. The words are those of
+        # cargo-audit 0.23.0, and it goes on to succeed.
+        folder = os.path.join(self.tmp, "bin")
+        os.makedirs(folder)
+        self.fake(
+            folder, "cargo-audit",
+            "Failed to download crates.io index. Data may be missing or stale when checking for yanked "
+            "packages.",
+        )
+        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        self.assertFails(
+            self.just("deps", "--only", "audit", env=env),
+            "Failed to download crates.io index", "cargo audit for Cargo.lock has not checked everything",
+        )
+
+    def test_deny_settings(self):
+        import tomllib
+
+        # The values of the plan, so that a weakened file is noticed.
+        allowed = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib"]
+        allowed += ["Unicode-3.0", "CC0-1.0"]
+        self.assertEqual(
+            tomllib.loads(self.read("deny.toml")),
+            {
+                "graph": {"all-features": True},
+                "licenses": {
+                    "allow": allowed,
+                    "include-dev": True,
+                    "private": {"ignore": True},
+                    "unused-allowed-license": "allow",
+                },
+                "bans": {"wildcards": "deny", "allow-wildcard-paths": True, "multiple-versions": "warn"},
+                "sources": {"unknown-registry": "deny", "unknown-git": "deny"},
+                "advisories": {"yanked": "deny", "unsound": "all", "unmaintained": "workspace"},
+            },
+        )
 
     def test_exceptions_file(self):
         self.add_gpl_crate("dependencies")
@@ -381,20 +463,52 @@ class Checks(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertFails(self.just("deps", "--only", part, env=env), heading, reason)
 
-    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
-    def test_tool_never_finishes(self):
-        # Short in this copy only. checks.py takes the limit from nowhere else.
-        self.replace("tools/checks.py", "TOOL_LIMIT = 15 * 60\n", "TOOL_LIMIT = 5\n")
+    def endless_tools(self):
+        """Tools of `deps` that start a child and then wait. Both note their process ids."""
         folder = os.path.join(self.tmp, "bin")
         os.makedirs(folder)
         pids = os.path.join(self.tmp, "pids")
         for program in ("cargo-deny", "cargo-audit", "cargo-machete"):
             path = os.path.join(folder, program)
             with open(path, "w", encoding="utf-8", newline="\n") as file:
-                # exec, so that the tool is the process that waits. It ends by itself in the end.
-                file.write(f"#!/bin/sh\necho $$ >> '{pids}'\nexec sleep 60\n")
+                # The child does not hold the output, or a child that is left would delay the test
+                # until it ends. exec, so that the tool is the process that waits.
+                file.write(
+                    f"#!/bin/sh\necho planted partial output\nsleep 60 >/dev/null 2>&1 &\n"
+                    f"echo $! >> '{pids}'\necho $$ >> '{pids}'\nexec sleep 60\n"
+                )
             os.chmod(path, 0o755)
-        env = dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+        return pids, dict(self.env, PATH=folder + os.pathsep + self.env["PATH"])
+
+    def noted(self, pids):
+        if not os.path.exists(pids):
+            return []
+        with open(pids, encoding="utf-8") as file:
+            return [int(line) for line in file]
+
+    def assertGone(self, pids):
+        started = self.noted(pids)
+        if started:
+            os.remove(pids)  # For the next subtest, also when this one fails.
+        self.assertEqual(len(started) % 2, 0, started)
+        self.assertTrue(started)
+        for pid in started:
+            # A process that is left would still hold its locks. A killed child stays for a moment,
+            # until the system has collected it.
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail(f"process {pid} is still there")
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_tool_never_finishes(self):
+        # Short in this copy only. checks.py takes the limit from nowhere else.
+        self.replace("tools/checks.py", "TOOL_LIMIT = 15 * 60\n", "TOOL_LIMIT = 5\n")
+        pids, env = self.endless_tools()
         stopped = "did not finish within 5 seconds and was stopped"
         locks = ("Cargo.lock", f"{SPIKE}/Cargo.lock")
         for part, texts in (
@@ -403,14 +517,33 @@ class Checks(unittest.TestCase):
             ("unused", [f"cargo machete {stopped}"]),
         ):
             with self.subTest(part=part):
-                self.assertFails(self.just("deps", "--only", part, env=env), *texts)
-                with open(pids, encoding="utf-8") as file:
-                    started = [int(line) for line in file]
-                self.assertTrue(started)
-                # A process that is left would still hold its locks.
-                for pid in started:
-                    self.assertRaises(ProcessLookupError, os.kill, pid, 0)
-                os.remove(pids)
+                # What the tool had said by then is shown, to tell where it hung.
+                self.assertFails(self.just("deps", "--only", part, env=env), "planted partial output", *texts)
+                self.assertGone(pids)
+
+    @unittest.skipIf(sys.platform == "win32", NEEDS_SH)
+    def test_interrupt(self):
+        pids, env = self.endless_tools()
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for part in ("audit", "unused"):
+                with self.subTest(signal=number.name, part=part):
+                    # A group of its own, to signal it as a terminal signals its foreground group.
+                    checks = subprocess.Popen(
+                        [sys.executable, "-B", "tools/checks.py", "deps", "--only", part], cwd=self.copy,
+                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        # A shell may have started the tests with the signal ignored.
+                        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                    )
+                    self.addCleanup(checks.kill)
+                    for _ in range(100):
+                        if len(self.noted(pids)) == 2:
+                            break
+                        time.sleep(0.1)
+                    os.killpg(checks.pid, number)
+                    # Well before the tools end by themselves.
+                    self.assertNotEqual(checks.wait(timeout=30), 0)
+                    self.assertGone(pids)
 
     def test_unused_dependency(self):
         self.add_crate("tools/spare", "planted-spare", member=False)
@@ -423,7 +556,7 @@ class Checks(unittest.TestCase):
 
     def test_unreadable_manifest(self):
         self.write("tools/netem/broken/Cargo.toml", "[dependencies\n")
-        self.assertFails(self.just("deps"), "error when handling", "cargo machete could not read")
+        self.assertFails(self.just("deps"), "error when handling", "cargo machete has not checked everything")
 
     # Unsafe code
 
@@ -431,8 +564,22 @@ class Checks(unittest.TestCase):
         code, output = self.just("geiger")
         self.assertPasses((code, output))
         lines = output.splitlines()
-        for crate in ("netem 0.1.0", "stream-spike 0.1.0"):
+        skipped = f"== cargo geiger, {SPIKE}/Cargo.toml: skipped, it builds only on macOS"
+        spike = [] if sys.platform != "darwin" else ["stream-spike 0.1.0"]
+        for crate in ("netem 0.1.0", *spike):
             self.assertTrue(any(line.endswith(f" {crate}") for line in lines), output)
+        self.assertEqual(skipped in lines, sys.platform != "darwin", output)
+        # A second run, which finds what the first has built, and as on a system where the spike does
+        # not build.
+        script = (
+            "import runpy, subprocess, sys; sys.platform = 'linux'; sys.argv = ['checks.py', 'geiger'];"
+            "runpy.run_path('tools/checks.py', run_name='__main__')"
+        )
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=self.copy, env=self.env,
+            capture_output=True, text=True, timeout=600,
+        )
+        self.assertPasses((done.returncode, done.stdout + done.stderr), skipped)
         # cargo geiger cleans the build folder it uses, so it has one of its own.
         self.assertTrue(os.path.isdir(os.path.join(self.copy, "target", "geiger")))
         if sys.platform == "win32":
@@ -460,6 +607,32 @@ class Checks(unittest.TestCase):
             self.just("manifests"),
             "tools/stray/Cargo.toml: not the root, a workspace member or a spike",
         )
+
+    def test_untracked_path_dependency(self):
+        # No publish = false could be trusted here: nothing reads these manifests.
+        copied = (
+            '[package]\nname = "copied"\nversion = "0.1.0"\nedition = "2024"\n'
+            'publish = false\nlicense = "GPL-3.0-only"\n'
+        )
+        spike = f"{SPIKE}/Cargo.toml"
+        originals = {path: self.read(path) for path in (NETEM_MANIFEST, spike)}
+        for manifest, folder, dependency in (
+            (NETEM_MANIFEST, "../outside", "../../../outside"),
+            (spike, f"{SPIKE}/copied", "copied"),
+        ):
+            with self.subTest(manifest=manifest):
+                self.write(f"{folder}/Cargo.toml", copied)
+                self.write(f"{folder}/src/lib.rs", "")
+                line = f'copied = {{ path = "{dependency}" }}\n'
+                if manifest == spike:
+                    self.replace(manifest, "[dependencies]\n", f"[dependencies]\n{line}")
+                else:
+                    self.append(manifest, f"\n[dev-dependencies]\n{line}")
+                self.assertFails(
+                    self.just("manifests"), f"{manifest}: depends on copied, whose Cargo.toml is not checked",
+                )
+                self.write(manifest, originals[manifest])
+                shutil.rmtree(os.path.join(self.copy, folder))
 
     def test_manifest_switches(self):
         # What the list allows passes.

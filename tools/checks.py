@@ -6,12 +6,15 @@ Run: python3 -B tools/checks.py tools|manifests|geiger|deps [--only deny|audit|u
 Every check fails closed: what it cannot read or finds empty is a failure.
 """
 
+import contextlib
 import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -45,6 +48,8 @@ KEYS = {
 
 
 NO_SPIKES = "no spikes/*/Cargo.toml found"
+# The recipe `lint` in the justfile skips it too.
+MACOS_ONLY = "spikes/stream-spike/Cargo.toml"
 
 # In seconds, for each run of a tool of `deps`. cargo audit retries an unreachable index for ever,
 # holding Cargo's lock. A first download of the advisory database took over five minutes on a slow
@@ -52,31 +57,61 @@ NO_SPIKES = "no spikes/*/Cargo.toml found"
 TOOL_LIMIT = 15 * 60
 
 
-def run(*command, **options):
+def run(*command, timeout=None, **options):
     """The finished command, or None if it cannot be started.
 
-    Its output is captured, unless `stdout` or `stderr` is set to None to show it. With `timeout`, a
-    command that takes longer is killed and subprocess.TimeoutExpired is raised.
+    Its output is captured, unless `stdout` or `stderr` is set to None to show it. At `timeout`, or
+    at an interrupt, the command is stopped together with all it has started, because any of those
+    may hold a lock of Cargo's.
     """
     options = {"cwd": ROOT, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **options}
+    if os.name != "nt":
+        # A process group of its own, which can be stopped as a whole.
+        options["process_group"] = 0
     try:
         # Not the system's own encoding, which would garble a path on some systems.
-        return subprocess.run(command, encoding="utf-8", errors="replace", **options)
+        child = subprocess.Popen(command, encoding="utf-8", errors="replace", **options)
     except OSError:
         return None
+    with child:
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except BaseException:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
+            else:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            raise
+    return subprocess.CompletedProcess(command, child.returncode, out, err)
 
 
-def stopped(tool):
-    return f"{tool} did not finish within {TOOL_LIMIT} seconds and was stopped"
+def tool_problems(tool, *command, unchecked=()):
+    """Runs a tool of `deps` with its output on the screen, and says why it did not pass.
 
-
-def tool_problems(tool, *command):
-    """Runs a tool of `deps` with its output on the screen, and says why it did not pass."""
-    try:
-        done = run(*command, stdout=None, stderr=None, timeout=TOOL_LIMIT)
-    except subprocess.TimeoutExpired:
-        return [stopped(tool)]
-    return [] if done is not None and done.returncode == 0 else [f"{tool} failed"]
+    `unchecked` holds what the tool prints when it has left something out, and may still succeed. To
+    look for that, the output is kept in a file and shown when the tool has ended or was stopped.
+    """
+    problems = []
+    with tempfile.TemporaryFile() if unchecked else contextlib.nullcontext() as kept:
+        try:
+            done = run(*command, stdout=kept, stderr=kept, timeout=TOOL_LIMIT)
+            if done is None or done.returncode != 0:
+                problems.append(f"{tool} failed")
+        except subprocess.TimeoutExpired:
+            problems.append(f"{tool} did not finish within {TOOL_LIMIT} seconds and was stopped")
+        if kept is not None:
+            kept.seek(0)
+            output = kept.read().decode("utf-8", "replace")
+            print(output, end="", flush=True)
+            problems += [
+                f"{tool} has not checked everything, its output has: {text}"
+                for text in unchecked
+                if text in output
+            ]
+    return problems
 
 
 def spike_manifests():
@@ -130,14 +165,34 @@ def check_manifests():
     found = {path: manifest_problems(path) for path in paths}
 
     members, failure = workspace_members()
+    failures = [failure] if failure else []
     if not failure:
         for path in members.keys() - paths:
             found[path] = manifest_problems(path)
         for path in found.keys() - members.keys() - spikes - {"Cargo.toml"}:
             found[path].append("not the root, a workspace member or a spike")
 
+    # A dependency on a folder of ours, or anywhere on this disk, is code whose licence cargo-deny
+    # takes on trust. So its manifest has to be one of those read above.
+    checked = {os.path.realpath(os.path.join(ROOT, path)) for path in found}
+    workspaces = {"Cargo.toml": members}
+    for spike in sorted(spikes):
+        workspaces[spike], failure = workspace_members(spike)
+        if failure:
+            failures.append(f"{spike}: {failure}")
+    for manifest, packages in workspaces.items():
+        for path, package in packages.items():
+            label = os.path.join(os.path.dirname(manifest), path).replace(os.sep, "/")
+            for dependency in package["dependencies"]:
+                if "path" not in dependency:
+                    continue
+                if os.path.realpath(os.path.join(dependency["path"], "Cargo.toml")) not in checked:
+                    found.setdefault(label, []).append(
+                        f"depends on {dependency['name']}, whose Cargo.toml is not checked"
+                    )
+
     problems = [f"{path}: {problem}" for path in sorted(found) for problem in found[path]]
-    return problems + ([failure] if failure else [])
+    return problems + failures
 
 
 def manifest_problems(path):
@@ -219,16 +274,31 @@ def deps_deny():
         problems += tool_problems(
             f"cargo deny for {lock}",
             "cargo", "deny", "--manifest-path", manifest, "--locked", "--config", "deny.toml", "check",
+            # Otherwise a crate that cannot be looked up counts as not withdrawn.
+            "-D", "index-failure",
         )
     return problems
 
 
+def audit_files():
+    """The settings files that cargo audit obeys. With one it can skip an advisory or the network."""
+    home = os.environ.get("CARGO_HOME") or os.path.join(os.path.expanduser("~"), ".cargo")
+    paths = (".cargo/audit.toml", os.path.join(home, "audit.toml"))
+    return [path for path in paths if os.path.exists(os.path.join(ROOT, path))]
+
+
 def deps_audit():
-    problems = []
+    problems = [f"{path}: cargo audit obeys this file. Remove it." for path in audit_files()]
+    if problems:
+        return problems
     for manifest in ["Cargo.toml", *spike_manifests()]:
         lock = manifest.removesuffix("toml") + "lock"
         print(f"== cargo audit, {lock}", flush=True)
-        problems += tool_problems(f"cargo audit for {lock}", "cargo", "audit", "--file", lock)
+        problems += tool_problems(
+            f"cargo audit for {lock}", "cargo", "audit", "--deny", "yanked", "--file", lock,
+            # It only warns, even when told to deny yanked crates. The second means old data.
+            unchecked=("couldn't check if the package is yanked", "Failed to download crates.io index"),
+        )
     return problems
 
 
@@ -239,20 +309,10 @@ def deps_unused():
         return [failure]
     # An ignore file must not hide a member from it.
     folders = sorted(os.path.dirname(path) or "." for path in members)
-    try:
-        done = run("cargo", "machete", "--no-ignore", *folders, timeout=TOOL_LIMIT)
-    except subprocess.TimeoutExpired:
-        return [stopped("cargo machete")]
-    if done is None:
-        return ["cargo machete cannot be started"]
-    print(done.stdout + done.stderr, end="")
-    problems = []
     # The tool goes on past a file it cannot read, and can still succeed.
-    if "error when handling" in done.stdout + done.stderr:
-        problems.append("cargo machete could not read a file, so it has not checked everything")
-    if done.returncode != 0:
-        problems.append("cargo machete failed")
-    return problems
+    return tool_problems(
+        "cargo machete", "cargo", "machete", "--no-ignore", *folders, unchecked=("error when handling",),
+    )
 
 
 DEPS = {"deny": deps_deny, "audit": deps_audit, "unused": deps_unused}
@@ -269,16 +329,21 @@ def check_deps(parts=tuple(DEPS)):
 def check_geiger():
     """A report of the unsafe code. What it finds is never a failure, a missing report is."""
     problems = [] if spike_manifests() else [NO_SPIKES]
-    # cargo geiger cleans the build folder it uses, so it gets one of its own.
-    env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(ROOT, "target", "geiger"))
     # One package at a time, because it refuses a workspace without a package of its own.
     for manifest in ["Cargo.toml", *spike_manifests()]:
+        if manifest == MACOS_ONLY and sys.platform != "darwin":
+            print(f"== cargo geiger, {manifest}: skipped, it builds only on macOS", flush=True)
+            continue
         members, failure = workspace_members(manifest)
         if failure:
             problems.append(f"{manifest}: {failure}")
         for path, package in members.items():
             label = os.path.join(os.path.dirname(manifest), path).replace(os.sep, "/")
             print(f"== cargo geiger, {label}", flush=True)
+            # cargo geiger cleans the build folder it uses, so it gets one of its own. It also reads
+            # what another package has left there and then fails, so each package has its own.
+            folder = os.path.join(ROOT, "target", "geiger", os.path.dirname(label))
+            env = dict(os.environ, CARGO_TARGET_DIR=folder)
             done = run(
                 "cargo", "geiger", "--all-features", "--locked",
                 cwd=os.path.dirname(package["manifest_path"]), env=env, stderr=None,
@@ -297,6 +362,12 @@ def main(args):
     sys.stdout.reconfigure(errors="backslashreplace")
     if sys.version_info < (3, 11):
         sys.exit(f"Python 3.11 or later is needed, this is {sys.version_info[0]}.{sys.version_info[1]}")
+    if os.name != "nt":
+        # Each tool has a process group of its own, so the end of this one has to be passed on. A
+        # signal that was set to be ignored stays ignored.
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) == signal.SIG_DFL:
+                signal.signal(number, signal.default_int_handler)
     commands = {
         "tools": check_tools, "manifests": check_manifests, "deps": check_deps, "geiger": check_geiger,
     }

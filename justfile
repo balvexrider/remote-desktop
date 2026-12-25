@@ -52,6 +52,7 @@ lint:
     exit $failed
 
 # Licences, sources, known vulnerabilities and unused dependencies. `--only NAME` runs one part.
+# A stated limit: cargo machete does not look at dev, build or target-specific dependencies.
 deps *args:
     @python3 -B tools/checks.py deps {{ args }}
 
